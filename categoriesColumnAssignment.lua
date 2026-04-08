@@ -36,15 +36,11 @@ local function ensureRuntimeColumns(scope)
     end
     local persistedColumns = AddonNS.CategoryStore:GetLayoutColumns(normalizedScope)
     local numColumns = getNumColumns(normalizedScope)
-    local seen = {}
     runtimeColumnsByScope[normalizedScope] = {}
     for index = 1, numColumns do
         runtimeColumnsByScope[normalizedScope][index] = {}
         for _, categoryId in ipairs(persistedColumns[index] or {}) do
-            if not seen[categoryId] then
-                seen[categoryId] = true
-                table.insert(runtimeColumnsByScope[normalizedScope][index], categoryId)
-            end
+            table.insert(runtimeColumnsByScope[normalizedScope][index], categoryId)
         end
     end
     runtimeColumnsLoadedByScope[normalizedScope] = true
@@ -98,17 +94,7 @@ local function addCategoryToColumn(categoryAssignmentsForColumn, category, items
     if isCollapsed(category, scope) then
         displayItems = { AddonNS.itemButtonPlaceholder }
     end
-    local catId = category:GetId()
-    local rawId = catId:match("^cus%-(.+)$")
-    local sortComparator = rawId and AddonNS.SortOrder:GetCompiledSortComparator(rawId) or nil
-    if not sortComparator then
-        sortComparator = AddonNS.SortOrder:GetDefaultCompiledSortComparator()
-    end
-    if sortComparator then
-        AddonNS.SortOrder:SortItemButtons(displayItems, sortComparator)
-    else
-        AddonNS.ItemsOrder:Sort(displayItems)
-    end
+    AddonNS.ItemsOrder:Sort(displayItems)
     table.insert(categoryAssignmentsForColumn, { category = category, items = displayItems, itemsCount = itemCount, scope = scope })
 end
 
@@ -131,9 +117,8 @@ local function appendToLayout(columnIndex, categoryIdValue, scope)
         return
     end
     local runtimeColumns = runtimeColumnsByScope[normalizedScope]
-    local numColumns = getNumColumns(normalizedScope)
-    for colIdx = 1, numColumns do
-        for _, existing in ipairs(runtimeColumns[colIdx] or {}) do
+    for _, column in ipairs(runtimeColumns) do
+        for _, existing in ipairs(column or {}) do
             if existing == id then
                 return
             end
@@ -141,6 +126,114 @@ local function appendToLayout(columnIndex, categoryIdValue, scope)
     end
     local column = runtimeColumns[columnIndex]
     table.insert(column, id)
+end
+
+local function dedupeRuntimeColumns(scope)
+    local normalizedScope = getLayoutScope(scope)
+    ensureRuntimeColumns(normalizedScope)
+    local runtimeColumns = runtimeColumnsByScope[normalizedScope]
+    local seen = {}
+    local numColumns = getNumColumns(normalizedScope)
+    for columnIndex = numColumns, 1, -1 do
+        local column = runtimeColumns[columnIndex] or {}
+        local writeIndex = #column
+        for readIndex = #column, 1, -1 do
+            local id = column[readIndex]
+            if not seen[id] then
+                seen[id] = true
+                column[writeIndex] = id
+                writeIndex = writeIndex - 1
+            end
+        end
+        for index = 1, writeIndex do
+            column[index] = nil
+        end
+        runtimeColumns[columnIndex] = column
+    end
+end
+
+local function buildArrangedItemsById(arrangedItems)
+    local byId = {}
+    for category, items in pairs(arrangedItems) do
+        local id = category and category.GetId and category:GetId()
+        if id then
+            local entry = byId[id]
+            if entry == nil then
+                entry = {
+                    category = category,
+                    items = {},
+                }
+                byId[id] = entry
+            end
+            for index = 1, #(items or {}) do
+                table.insert(entry.items, items[index])
+            end
+        end
+    end
+    return byId
+end
+
+function AddonNS.Categories:ArrangeCategoriesIntoColumns(arrangedItems, scope)
+    local normalizedScope = getLayoutScope(scope)
+    ensureRuntimeColumns(normalizedScope)
+    dedupeRuntimeColumns(normalizedScope)
+    local runtimeColumns = runtimeColumnsByScope[normalizedScope]
+    local constantCategories = AddonNS.Categories:GetConstantCategories(normalizedScope)
+    for _, category in ipairs(constantCategories) do
+        if not arrangedItems[category] then
+            arrangedItems[category] = {}
+        end
+    end
+
+    local arrangedItemsById = buildArrangedItemsById(arrangedItems)
+    local numColumns = getNumColumns(normalizedScope)
+    local categoryAssignments = {}
+    for index = 1, numColumns do
+        categoryAssignments[index] = {}
+    end
+    local knownIds = {}
+
+    for columnIndex = 1, numColumns do
+        local assignmentsForColumn = categoryAssignments[columnIndex]
+        local ids = runtimeColumns[columnIndex]
+        for _, id in ipairs(ids) do
+            local arrangedEntry = arrangedItemsById[id]
+            if arrangedEntry then
+                addCategoryToColumn(assignmentsForColumn, arrangedEntry.category, arrangedEntry.items, normalizedScope)
+                knownIds[id] = true
+            end
+        end
+    end
+
+    local unmatched = {}
+    for id, entry in pairs(arrangedItemsById) do
+        if not knownIds[id] then
+            table.insert(unmatched, { category = entry.category, items = entry.items, id = id })
+            knownIds[id] = true
+        end
+    end
+
+    table.sort(unmatched, function(left, right)
+        local leftName = left.category:GetName()
+        local rightName = right.category:GetName()
+        if leftName == nil then
+            return
+        end
+        if rightName == nil then
+            return true
+        end
+        return leftName < rightName
+    end)
+
+    local targetColumn = 1
+    for _, entry in ipairs(unmatched) do
+        addCategoryToColumn(categoryAssignments[targetColumn], entry.category, entry.items or {}, normalizedScope)
+        appendToLayout(targetColumn, entry.id, normalizedScope)
+        targetColumn = targetColumn % numColumns + 1
+    end
+
+    categoryAssignmentsByScope[normalizedScope] = categoryAssignments
+    return categoryAssignments
 end
 
 local function isLayoutEmpty(scope)
@@ -154,70 +247,6 @@ local function isLayoutEmpty(scope)
         end
     end
     return true
-end
-
-function AddonNS.Categories:ArrangeCategoriesIntoColumns(arrangedItems, scope)
-    local normalizedScope = getLayoutScope(scope)
-    ensureRuntimeColumns(normalizedScope)
-    local runtimeColumns = runtimeColumnsByScope[normalizedScope]
-    local constantCategories = AddonNS.Categories:GetConstantCategories(normalizedScope)
-    for _, category in ipairs(constantCategories) do
-        if not arrangedItems[category] then
-            arrangedItems[category] = {}
-        end
-    end
-
-    local numColumns = getNumColumns(normalizedScope)
-    local categoryAssignments = {}
-    for index = 1, numColumns do
-        categoryAssignments[index] = {}
-    end
-    local knownById = {}
-
-    for columnIndex = 1, numColumns do
-        local assignmentsForColumn = categoryAssignments[columnIndex]
-        local ids = runtimeColumns[columnIndex]
-        for _, id in ipairs(ids) do
-            if not knownById[id] then
-                local category = AddonNS.CategoryStore:Get(id)
-                if category and arrangedItems[category] then
-                    addCategoryToColumn(assignmentsForColumn, category, arrangedItems[category], normalizedScope)
-                    knownById[id] = true
-                end
-            end
-        end
-    end
-
-    local unmatched = {}
-    for category in pairs(arrangedItems) do
-        local catId = category:GetId()
-        if not knownById[catId] then
-            knownById[catId] = true
-            table.insert(unmatched, category)
-        end
-    end
-
-    table.sort(unmatched, function(left, right)
-        local leftName = left:GetName()
-        local rightName = right:GetName()
-        if leftName == nil then
-            return false
-        end
-        if rightName == nil then
-            return true
-        end
-        return leftName < rightName
-    end)
-
-    local targetColumn = 1
-    for _, category in ipairs(unmatched) do
-        addCategoryToColumn(categoryAssignments[targetColumn], category, arrangedItems[category] or {}, normalizedScope)
-        appendToLayout(targetColumn, category:GetId(), normalizedScope)
-        targetColumn = targetColumn % numColumns + 1
-    end
-
-    categoryAssignmentsByScope[normalizedScope] = categoryAssignments
-    return categoryAssignments
 end
 
 local function findCategoryPosition(categoryIdValue, scope)
@@ -278,6 +307,7 @@ local function categoryMoved(eventName, pickedCategory, targetCategory, moveTail
     for offset, id in ipairs(movedCategoryIds) do
         table.insert(targetColumnRef, targetRow + offset - 1, id)
     end
+    dedupeRuntimeColumns(normalizedScope)
     persistRuntimeColumns(normalizedScope)
 end
 
@@ -309,6 +339,7 @@ local function categoryMovedToColumn(eventName, pickedCategory, columnIndex, mov
     for _, id in ipairs(movedCategoryIds) do
         table.insert(runtimeColumns[columnIndex], id)
     end
+    dedupeRuntimeColumns(normalizedScope)
     persistRuntimeColumns(normalizedScope)
 end
 
@@ -324,41 +355,8 @@ local function categoryDeleted(eventName, category, scope)
     end
 end
 
-local function insertAfterInLayout(newCategoryIdValue, afterCategoryIdValue, scope)
+local function customCategoryCreated(eventName, category, scope)
     local normalizedScope = getLayoutScope(scope)
-    ensureRuntimeColumns(normalizedScope)
-    local newId = categoryId(newCategoryIdValue)
-    local afterId = categoryId(afterCategoryIdValue)
-    if not newId or not afterId then
-        return false
-    end
-    local runtimeColumns = runtimeColumnsByScope[normalizedScope]
-    local numColumns = getNumColumns(normalizedScope)
-    for columnIndex = 1, numColumns do
-        local column = runtimeColumns[columnIndex]
-        for rowIndex = 1, #column do
-            if column[rowIndex] == afterId then
-                table.insert(column, rowIndex + 1, newId)
-                return true
-            end
-        end
-    end
-    return false
-end
-
-local function customCategoryCreated(eventName, category, insertAfterCategory)
-    if insertAfterCategory then
-        local placed = false
-        for scope in pairs(runtimeColumnsLoadedByScope) do
-            if insertAfterInLayout(category, insertAfterCategory, scope) then
-                placed = true
-            end
-        end
-        if placed then
-            return
-        end
-    end
-    local normalizedScope = getLayoutScope()
     if isLayoutEmpty(normalizedScope) then
         return
     end
@@ -382,22 +380,14 @@ function AddonNS.Categories:SetColumnCount(columnCount, scope)
         end
     else
         local lastVisible = runtimeColumns[currentCount]
-        local seen = {}
-        for colIdx = 1, currentCount do
-            for _, id in ipairs(runtimeColumns[colIdx]) do
-                seen[id] = true
-            end
-        end
         for columnIndex = currentCount + 1, previousCount do
             for _, id in ipairs(runtimeColumns[columnIndex] or {}) do
-                if not seen[id] then
-                    table.insert(lastVisible, id)
-                    seen[id] = true
-                end
+                table.insert(lastVisible, id)
             end
             runtimeColumns[columnIndex] = nil
         end
     end
+    dedupeRuntimeColumns(normalizedScope)
     persistRuntimeColumns(normalizedScope)
 end
 
