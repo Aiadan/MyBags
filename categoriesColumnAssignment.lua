@@ -94,7 +94,17 @@ local function addCategoryToColumn(categoryAssignmentsForColumn, category, items
     if isCollapsed(category, scope) then
         displayItems = { AddonNS.itemButtonPlaceholder }
     end
-    AddonNS.ItemsOrder:Sort(displayItems)
+    local catId = category:GetId()
+    local rawId = catId:match("^cus%-(.+)$")
+    local sortComparator = rawId and AddonNS.SortOrder:GetCompiledSortComparator(rawId) or nil
+    if not sortComparator then
+        sortComparator = AddonNS.SortOrder:GetDefaultCompiledSortComparator()
+    end
+    if sortComparator then
+        AddonNS.SortOrder:SortItemButtons(displayItems, sortComparator)
+    else
+        AddonNS.ItemsOrder:Sort(displayItems)
+    end
     table.insert(categoryAssignmentsForColumn, { category = category, items = displayItems, itemsCount = itemCount, scope = scope })
 end
 
