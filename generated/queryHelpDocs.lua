@@ -108,6 +108,7 @@ Notes:
 • |cff8ebfe9itemType|r: |cff9bb6cfnumber|r
 • |cff8ebfe9itemSubType|r: |cff9bb6cfnumber|r
 • |cff8ebfe9inventoryType|r: |cff9bb6cfnumber|r
+• |cff8ebfe9isEquipable|r: |cff9bb6cfboolean|r
 • |cff8ebfe9sellPrice|r: |cff9bb6cfnumber|r
 • |cff8ebfe9isCraftingReagent|r: |cff9bb6cfboolean|r
 • |cff8ebfe9isQuestItem|r: |cff9bb6cfboolean|r
@@ -301,14 +302,16 @@ Whether the item's transmog source is collected.
 • |cff8ebfe9false|r: |cff9bb6cfTransmog source is not collected|r
 • |cff8ebfe9nil|r: |cff9bb6cfItem has no transmog source info|r
 
+
 |cffd8d8b0|cff8ebfe9isWrongGearType|r|r
 
-Whether the item is an armor type the player's class does not primarily wear.
+Whether the item is a gear type the player's class cannot use — wrong armor type (Cloth/Leather/Mail/Plate) or a weapon type the class can't equip in any spec.
 
 |cffe0d8c4Value / Meaning|r
-• |cff8ebfe9true|r: |cff9bb6cfItem is a different armor type than the player's class|r
-• |cff8ebfe9false|r: |cff9bb6cfItem matches the player's armor type|r
-• |cff8ebfe9nil|r: |cff9bb6cfItem is not a standard armor piece (Cloth/Leather/Mail/Plate)|r
+• |cff8ebfe9true|r: |cff9bb6cfItem is a wrong armor type or an unusable weapon type for the player's class|r
+• |cff8ebfe9false|r: |cff9bb6cfItem matches the player's armor type (for armor)|r
+• |cff8ebfe9nil|r: |cff9bb6cfItem is not a standard armor piece or weapon|r
+
 
 |cffd8d8b0|cff8ebfe9isWrongPrimaryStat|r|r
 
@@ -318,6 +321,7 @@ Whether the item has a primary stat that none of the player's class specs use.
 • |cff8ebfe9true|r: |cff9bb6cfItem has a primary stat, but none match any of the player's specs|r
 • |cff8ebfe9false|r: |cff9bb6cfItem has a primary stat matching at least one of the player's specs|r
 • |cff8ebfe9nil|r: |cff9bb6cfItem has no primary stat (rings, amulets, some trinkets)|r
+
 
 |cffd8d8b0|cff8ebfe9upgradeTrack|r|r
 
@@ -331,6 +335,7 @@ The item's upgrade track name.
 • |cff8ebfe9"Myth"|r: |cff9bb6cfMyth track|r
 • |cff8ebfe9nil|r: |cff9bb6cfItem has no upgrade track|r
 
+
 |cffd8d8b0|cff8ebfe9upgradeTrackID|r|r
 
 Numeric ID for the upgrade track. Useful for sorting by track potency.
@@ -342,6 +347,7 @@ Numeric ID for the upgrade track. Useful for sorting by track potency.
 • |cff8ebfe9974|r: |cff9bb6cfHero|r
 • |cff8ebfe9975|r: |cff9bb6cfMyth|r
 
+
 |cffd8d8b0|cff8ebfe9upgradeLevel|r|r
 
 Current upgrade level within the track (e.g., 4 of 8).
@@ -349,7 +355,6 @@ Current upgrade level within the track (e.g., 4 of 8).
 |cffd8d8b0|cff8ebfe9upgradeMaxLevel|r|r
 
 Maximum upgrade level for the track (e.g., 8).
-
 
 |cffe6d0a2Detailed |cff8ebfe9itemSubType|r Tables (by |cff8ebfe9itemType|r)|r
 

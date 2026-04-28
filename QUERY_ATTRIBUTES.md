@@ -106,6 +106,7 @@ Notes:
 | `itemType` | number |
 | `itemSubType` | number |
 | `inventoryType` | number |
+| `isEquipable` | boolean |
 | `sellPrice` | number |
 | `isCraftingReagent` | boolean |
 | `isQuestItem` | boolean |
