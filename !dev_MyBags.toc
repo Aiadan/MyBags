@@ -36,6 +36,7 @@ addonSettings.lua
 bagViewState.lua
 collapsed.lua
 main.lua
+taintUtils.lua
 ContainerFrameMyBagsMixin.lua
 FrameParameters.lua
 dragndrop.lua

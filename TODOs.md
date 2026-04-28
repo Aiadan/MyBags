@@ -6,7 +6,7 @@ This file is the live backlog for MyBags. Keep it concise and outcome-focused.
 
 ### Improtant
 
-
+- 🛠️ Expectation: clicking an item in combined bags should not be killable by upstream taint. Current mitigations (`/mybags taintlog`, `/mybags rebuildbags`) are diagnostic and recovery only. Real fix: per-slot addon-owned `SecureActionButtonTemplate` overlay with `type="item"`, `target-bag=<bagID>`, `target-slot=<slotID>`, propagating modified/right/drag clicks to the underlying `ContainerFrameItemButton`. Attribute writes must happen out of combat — the existing layout refresh path already runs out of combat so it can carry the updates. Clicks on the overlay bypass `ContainerFrameItemButtonMixin:OnClick` entirely, so `C_Container.UseContainerItem` is called from a fresh secure chain regardless of what tainted the underlying button.
 
 ### Normal
 
