@@ -2,6 +2,7 @@
 
 This file tracks completed user-facing work.
 
+- 2026-04-29 [Bugfix] Fixed already-soulbound warbound items still matching the `Warbound` query category; `isBound` now reports the raw bound state so `isWarbound = true AND isBound = false` correctly excludes equipped warbound gear.
 - 2026-04-06 [Bugfix] Fixed tainting when switching tabs in bank - hopefully without too many new bugs :)
 - 2026-04-05 [Bugfix] Fixed duplicate dynamic category layout entries corrupting bag and bank column assignments; cleanup now keeps the furthest duplicate entry.
 - 2026-04-05 [Bugfix] Fixed a first-load bag-opening regression where categorized items could fail to receive icon positions and trigger an opening error.

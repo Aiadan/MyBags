@@ -139,6 +139,30 @@ local testCases = {
     item = testItem1,
     expected = true,
   },
+  -- Regression: the built-in `Warbound` group uses `isWarbound = true AND isBound = false`
+  -- to catch warbound items that have NOT yet been soulbound. The payload producer in
+  -- Categorizers/custom.lua:buildQueryPayload must report isBound from the raw API flag
+  -- so that, once a warbound item is equipped (also becoming soulbound), it falls out of
+  -- this group. A previous "tightening" forced isBound=false for any warbound item, which
+  -- pinned equipped warbound gear to this group permanently.
+  {
+    name = "Warbound query matches freshly looted warbound item",
+    query = "isWarbound = true AND isBound = false",
+    item = { isWarbound = true, isBound = false },
+    expected = true,
+  },
+  {
+    name = "Warbound query rejects warbound item that has become soulbound",
+    query = "isWarbound = true AND isBound = false",
+    item = { isWarbound = true, isBound = true },
+    expected = false,
+  },
+  {
+    name = "Warbound query rejects ordinary soulbound item",
+    query = "isWarbound = true AND isBound = false",
+    item = { isWarbound = false, isBound = true },
+    expected = false,
+  },
   {
     name = "supports description string field with quoted pattern",
     query = "description = \"mysterious vault\"",

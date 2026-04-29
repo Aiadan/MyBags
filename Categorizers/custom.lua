@@ -834,7 +834,7 @@ local function buildQueryPayload(itemID, itemButton, containerInfo)
         hasLoot = containerInfo.hasLoot,
         hasNoValue = containerInfo.hasNoValue,
         itemID = containerInfo.itemID,
-        isBound = containerInfo.isBound and not isWarbound,
+        isBound = containerInfo.isBound,
         itemName = containerInfo.itemName,
         ilvl = itemLevel,
         itemMinLevel = itemMinLevel,
