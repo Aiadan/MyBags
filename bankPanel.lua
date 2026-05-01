@@ -439,6 +439,28 @@ local function refresh()
     local panelHeight = PANEL_TOP_BELOW_CHROME + maxColumnBottomY + PANEL_PAD_BOTTOM
     panel:SetSize(panelWidth, panelHeight)
 
+    -- Auto-scale to fit the viewport. Same approach FrameParameters.lua uses
+    -- on the legacy frames: when natural size would exceed screen height or
+    -- width, shrink the whole panel via SetScale rather than resizing each
+    -- icon. One render-time multiplier proportionally scales every child
+    -- (icons, headers, search box, money frame). SetScale shrinks toward the
+    -- active anchor -- CENTER by default, TOPRIGHT after search-lock --
+    -- which keeps the panel visible. Floor at 0.5 so category labels and
+    -- icons stay readable; the legacy's 0.05 floor is too aggressive in
+    -- practice. SCREEN_PADDING leaves a small gutter off each axis.
+    local screenHeight = GetScreenHeight() or 0
+    local screenWidth = GetScreenWidth() or 0
+    if screenHeight > 0 and screenWidth > 0 then
+        local SCREEN_PADDING = 48
+        local availHeight = screenHeight - SCREEN_PADDING
+        local availWidth = screenWidth - SCREEN_PADDING
+        local hScale = panelHeight > availHeight and (availHeight / panelHeight) or 1
+        local wScale = panelWidth > availWidth and (availWidth / panelWidth) or 1
+        local scale = math.min(hScale, wScale, 1)
+        if scale < 0.5 then scale = 0.5 end
+        panel:SetScale(scale)
+    end
+
     refreshing = false
 end
 

@@ -342,6 +342,24 @@ local function refresh()
     local panelHeight = PANEL_TOP_BELOW_CHROME + maxColumnBottomY + PANEL_PAD_BOTTOM
     panel:SetSize(panelWidth, panelHeight)
 
+    -- Auto-scale: shrink the whole panel via SetScale when natural size
+    -- exceeds the viewport. See bankPanel.lua's matching block for the full
+    -- rationale -- this mirrors that approach (and FrameParameters.lua's
+    -- treatment of the legacy frames) so wide/tall bag inventories don't
+    -- spill off-screen.
+    local screenHeight = GetScreenHeight() or 0
+    local screenWidth = GetScreenWidth() or 0
+    if screenHeight > 0 and screenWidth > 0 then
+        local SCREEN_PADDING = 48
+        local availHeight = screenHeight - SCREEN_PADDING
+        local availWidth = screenWidth - SCREEN_PADDING
+        local hScale = panelHeight > availHeight and (availHeight / panelHeight) or 1
+        local wScale = panelWidth > availWidth and (availWidth / panelWidth) or 1
+        local scale = math.min(hScale, wScale, 1)
+        if scale < 0.5 then scale = 0.5 end
+        panel:SetScale(scale)
+    end
+
     if panel.FreeSlots then
         local free = 0
         for bagID = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
