@@ -26,6 +26,7 @@ local arrangedItems = {}
 local wrappersByBagSlot = {}
 local headerFrames = {}
 local activeHeaderCount = 0
+local searchAnchorLocked = false
 
 -- Per-button paint pipeline. Same as bagView.lua's paintItemButton; the
 -- shared portion will be extracted to myBagsCore.lua in Stage D once both
@@ -148,14 +149,37 @@ local function getPurchasedTabIds(activeBankType)
     return tabIds
 end
 
+-- Locks the panel's TOPRIGHT corner to its current screen position the first
+-- time search is active in a session. Same rationale as bagView: search
+-- shrinks the panel and the default CENTER anchor causes resize-from-center
+-- jitter on every keystroke. TOPRIGHT matches BankItemSearchBox's own anchor
+-- inside the panel, so the user's typing target stays still while the panel
+-- collapses leftward+downward. One-shot per session; clearing search keeps
+-- the lock so the panel doesn't snap back mid-typing.
+local function applySearchAnchorLock()
+    if searchAnchorLocked then return end
+    if not (BankItemSearchBox and BankItemSearchBox:GetText() ~= "") then return end
+    local top, right = panel:GetTop(), panel:GetRight()
+    if top and right then
+        panel:ClearAllPoints()
+        panel:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", right, top)
+        searchAnchorLocked = true
+    end
+end
+
 -- Step 1: walk every slot in every tab of the active scope, paint each
 -- wrapper's button, classify via Categories:Categorize, and accumulate into
 -- arrangedItems. Wrappers default-hidden; placeColumn reveals only the ones
 -- it lands. Empty slots have no info -> skipped, stay hidden (same as
--- bagView's pattern).
+-- bagView's pattern). Search wiring mirrors bagView: BankItemSearchBox text
+-- is mirrored across BagItemSearchBox/GuildItemSearchBox by Blizzard's
+-- BagSearch_OnTextChanged and runs through C_Container.SetItemSearch, which
+-- sets info.isFiltered on every container slot (bag tabs and bank tabs).
 local function acquireAndCategorize(scopeLabel, tabs)
     pool:ReleaseAll()
     resetState()
+
+    local searchActive = BankItemSearchBox and BankItemSearchBox:GetText() ~= ""
 
     for _, bagID in ipairs(tabs) do
         local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
@@ -179,9 +203,18 @@ local function acquireAndCategorize(scopeLabel, tabs)
             local info = AddonNS.ContainerItemInfoCache:Get(bagID, slotID)
             btn.ItemCategory = nil
             if info then
+                -- realInfo (live, not cached) is the source of isFiltered --
+                -- ContainerItemInfoCache holds itemID/etc. but doesn't track
+                -- the per-keystroke filter flag.
+                local realInfo = C_Container.GetContainerItemInfo(bagID, slotID)
+                local isFiltered = realInfo and realInfo.isFiltered
                 local category = AddonNS.Categories:Categorize(info.itemID, btn)
                 btn.ItemCategory = category
-                AddonNS.SearchCategoryBaseline:Add(arrangedItems, category, btn, true, false)
+                if isFiltered then
+                    AddonNS.SearchCategoryBaseline:Add(arrangedItems, category, btn, false, true)
+                else
+                    AddonNS.SearchCategoryBaseline:Add(arrangedItems, category, btn, true, searchActive)
+                end
             end
         end
     end
@@ -292,6 +325,8 @@ local refreshing = false
 local function refresh()
     if refreshing then return end
     refreshing = true
+
+    applySearchAnchorLock()
 
     local activeBankType = getActiveBankType()
     local tabs = tabsForBankType(activeBankType)
@@ -475,12 +510,31 @@ panel:Hide()
 
 AddonNS.NewBankPanel = panel
 
+-- Reparent BankItemSearchBox onto our panel. Unlike BagItemSearchBox (which
+-- ContainerFrameMixin:UpdateSearchBox constantly re-parents and we have to
+-- defend on container hooks), BankItemSearchBox is a static parentKey child
+-- of BankFrame in BankFrame.xml -- Blizzard never re-parents it in Lua. The
+-- only thing that fights us is the legacy bankView's refreshSearchBoxLayout
+-- which calls ClearAllPoints + SetPoint("TOPLEFT", BankFrame, ...) every
+-- legacy refresh; we re-apply via the AddonNS.BankView.Refresh hook below.
+-- Deferred-existence guard because Blizzard_BankFrame is on-demand: at
+-- addon load time BankItemSearchBox may not exist yet.
+local function reparentSearchBoxToPanel()
+    if panel:IsShown() and BankItemSearchBox then
+        BankItemSearchBox:SetParent(panel)
+        BankItemSearchBox:ClearAllPoints()
+        BankItemSearchBox:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -36, -28)
+        BankItemSearchBox:SetWidth(150)
+        BankItemSearchBox:Show()
+    end
+end
+
 -- Hook BankPanel:SetBankType so legacy-bank tab clicks (Bank | Warband Bank)
 -- propagate into our refresh. Deferred to first BANKFRAME_OPENED because
 -- Blizzard_BankFrame is on-demand -- BankPanel may not exist at file load.
--- Also hook AddonNS.BankView.Refresh so we re-apply our AutoDepositFrame
--- reparent AFTER the legacy's refreshBottomBar runs -- otherwise the legacy's
--- deferred refresh re-anchors the deposit button to its own bank panel.
+-- Also hook AddonNS.BankView.Refresh so we re-apply our AutoDepositFrame /
+-- MoneyFrame / SearchBox reparents AFTER the legacy's refresh runs --
+-- otherwise the legacy's deferred refresh re-anchors them back to BankFrame.
 local hooksInstalled = false
 local function tryInstallHooks()
     if hooksInstalled then return end
@@ -493,6 +547,7 @@ local function tryInstallHooks()
             if panel:IsShown() then
                 reparentAutoDepositFrame()
                 reparentMoneyFrame()
+                reparentSearchBoxToPanel()
             end
         end)
     end
@@ -585,15 +640,21 @@ end
 
 -- BANKFRAME_OPENED fires when the player interacts with a bank NPC; CLOSED
 -- fires when the player walks away or closes via C_Bank.CloseBankFrame().
+-- INVENTORY_SEARCH_UPDATE fires after C_Container.SetItemSearch updates the
+-- per-slot isFiltered flags -- driven by typing into BagItemSearchBox /
+-- BankItemSearchBox / GuildItemSearchBox; we use it to relayout under the
+-- new search baseline rather than reading stale flags on OnTextChanged.
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("BANKFRAME_OPENED")
 eventFrame:RegisterEvent("BANKFRAME_CLOSED")
 eventFrame:RegisterEvent("BAG_UPDATE")
 eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
+eventFrame:RegisterEvent("INVENTORY_SEARCH_UPDATE")
 eventFrame:SetScript("OnEvent", function(_, event)
     if event == "BANKFRAME_OPENED" then
         tryInstallHooks()
         panel:Show()
+        reparentSearchBoxToPanel()
         refresh()
     elseif event == "BANKFRAME_CLOSED" then
         panel:Hide()
