@@ -1,22 +1,31 @@
 local addonName, AddonNS = ...
 
--- Stage C.1: addon-owned bank panel.
--- Mirrors bagView.lua's basic architecture. Renders all tabs of the active
--- bank scope (character or warband) merged into one grid; switching scopes
--- in the legacy bank propagates here via a SetBankType hook. Categorization,
--- search, drag-drop, headers, and chrome land in C.2-C.5. The legacy
--- bankView.lua continues to operate alongside this; Stage D removes the
--- duplication.
+-- Stage C.2: addon-owned bank panel with categorized layout.
+-- Mirrors bagView.lua's architecture: items are categorized via the existing
+-- categorizer pipeline, grouped into columns via
+-- Categories:ArrangeCategoriesIntoColumns, and placed in a per-column grid
+-- with text-only category headers. Switching scopes (Character / Warband) in
+-- the legacy bank propagates here via a SetBankType hook. Search, drag-drop,
+-- and configure-mode controls land in C.3-C.4.
 
 local ITEM_SIZE = 37
 local PANEL_PAD_X = 12
 local PANEL_TOP_BELOW_CHROME = 50
 local PANEL_PAD_BOTTOM = 36
 
+local isCollapsed = AddonNS.Collapsed.isCollapsed
+
 local panel
 local pool
 
+-- Persistent state across refreshes. Cleared at the start of each refresh.
+-- arrangedItems is the categorize-time accumulator passed to
+-- ArrangeCategoriesIntoColumns; wrappersByBagSlot lets placeColumn map each
+-- placed item button back to its pool wrapper for positioning.
+local arrangedItems = {}
 local wrappersByBagSlot = {}
+local headerFrames = {}
+local activeHeaderCount = 0
 
 -- Per-button paint pipeline. Same as bagView.lua's paintItemButton; the
 -- shared portion will be extracted to myBagsCore.lua in Stage D once both
@@ -48,6 +57,46 @@ local function paintItemButton(btn, bagID, slotID)
     btn:SetReadable(readable)
     btn:SetMatchesSearch(not isFiltered)
     btn:Show()
+end
+
+-- Clears arrangedItems and wrappersByBagSlot in place (preserves identity).
+local function resetState()
+    for k in pairs(arrangedItems) do arrangedItems[k] = nil end
+    for k in pairs(wrappersByBagSlot) do wrappersByBagSlot[k] = nil end
+end
+
+-- Lazily creates a category-header frame at slot i in headerFrames.
+-- MyBagsScope is set per refresh in placeColumn, not here, because one panel
+-- hosts two scopes (Character / Warband) so the header pool can't be tagged
+-- once at construction. ItemCategory + click/drop scripts mirror bagView's
+-- ensureHeader; backdrop/hover styling lands in a later substage.
+local function ensureHeader(i)
+    local h = headerFrames[i]
+    if not h then
+        h = CreateFrame("Frame", nil, panel)
+        h:SetHeight(AddonNS.Const.CATEGORY_HEIGHT)
+        h:EnableMouse(true)
+        h:SetScript("OnMouseUp", AddonNS.DragAndDrop.categoryOnMouseUp)
+        h:SetScript("OnReceiveDrag", AddonNS.DragAndDrop.categoryOnReceiveDrag)
+        h.text = h:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        h.text:SetAllPoints(h)
+        h.text:SetJustifyH("LEFT")
+        h.text:SetJustifyV("MIDDLE")
+        h.text:SetWordWrap(false)
+        headerFrames[i] = h
+    end
+    return h
+end
+
+local function hideAllHeaders()
+    for i = 1, activeHeaderCount do
+        local h = headerFrames[i]
+        if h then
+            h:Hide()
+            h:ClearAllPoints()
+        end
+    end
+    activeHeaderCount = 0
 end
 
 -- Build the bank-tab bagID lists once. nil entries are skipped (game version
@@ -99,19 +148,150 @@ local function getPurchasedTabIds(activeBankType)
     return tabIds
 end
 
+-- Step 1: walk every slot in every tab of the active scope, paint each
+-- wrapper's button, classify via Categories:Categorize, and accumulate into
+-- arrangedItems. Wrappers default-hidden; placeColumn reveals only the ones
+-- it lands. Empty slots have no info -> skipped, stay hidden (same as
+-- bagView's pattern).
+local function acquireAndCategorize(scopeLabel, tabs)
+    pool:ReleaseAll()
+    resetState()
+
+    for _, bagID in ipairs(tabs) do
+        local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
+        for slotID = 1, numSlots do
+            local wrapper = pool:Acquire()
+            wrapper:SetParent(panel)
+            wrapper:Hide()
+
+            local btn = wrapper.button
+            btn:SetBagID(bagID)
+            btn:SetID(slotID)
+            btn:UpdateExtended()
+            paintItemButton(btn, bagID, slotID)
+            -- MyBagsScope must be set BEFORE Categorize -- the categorizer
+            -- pipeline reads it via scopeFromItemButton in categories.lua to
+            -- pick scope-specific custom-category visibility.
+            btn.MyBagsScope = scopeLabel
+
+            wrappersByBagSlot[bagID .. ":" .. slotID] = wrapper
+
+            local info = AddonNS.ContainerItemInfoCache:Get(bagID, slotID)
+            btn.ItemCategory = nil
+            if info then
+                local category = AddonNS.Categories:Categorize(info.itemID, btn)
+                btn.ItemCategory = category
+                AddonNS.SearchCategoryBaseline:Add(arrangedItems, category, btn, true, false)
+            end
+        end
+    end
+end
+
+-- Step 2: walk one column's categories and position the wrappers for each
+-- placed item. Direct port of bagView.placeColumn parameterized on scopeLabel
+-- (so isCollapsed and the header's MyBagsScope use the active bank scope).
+-- Returns the bottom Y of the column for panel-sizing.
+local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode, scopeLabel)
+    local itemSize = ITEM_SIZE + AddonNS.Const.ORIGINAL_SPACING
+    local currentRow = {}
+    local currentRowY = 0
+    local rowWithNewCategory = false
+
+    local function flushRow()
+        for slot, btn in ipairs(currentRow) do
+            local key = btn:GetBagID() .. ":" .. btn:GetID()
+            local wrapper = wrappersByBagSlot[key]
+            if wrapper then
+                wrapper:ClearAllPoints()
+                wrapper:SetPoint(
+                    "TOPLEFT", panel, "TOPLEFT",
+                    columnStartX + (slot - 1) * itemSize,
+                    -(PANEL_TOP_BELOW_CHROME + currentRowY)
+                )
+                wrapper:Show()
+            end
+        end
+        currentRow = {}
+        currentRowY = currentRowY + itemSize
+        rowWithNewCategory = false
+    end
+
+    local function placeHeader(categoryObj, categoryItemsCount)
+        activeHeaderCount = activeHeaderCount + 1
+        local h = ensureHeader(activeHeaderCount)
+        h.ItemCategory = categoryObj.category
+        h.MyBagsScope = scopeLabel
+        h:Show()
+        h:ClearAllPoints()
+        h:SetPoint(
+            "TOPLEFT", panel, "TOPLEFT",
+            columnStartX,
+            -(PANEL_TOP_BELOW_CHROME + currentRowY - AddonNS.Const.CATEGORY_HEIGHT)
+        )
+        h:SetWidth(itemSize * AddonNS.Const.ITEMS_PER_ROW)
+        h.text:SetText(categoryObj.category:GetDisplayName(categoryItemsCount))
+    end
+
+    for i, categoryObj in ipairs(categoryObjs) do
+        local items = categoryObj.items or {}
+        local categoryItemsCount = categoryObj.itemsCount or #items
+        local isCategoryCollapsed = isCollapsed(categoryObj.category, scopeLabel)
+        local isHeaderOnly = isCategoryCollapsed or categoryItemsCount == 0
+        local categoryRequiresNewLine = isCategoriesConfigMode
+            or isHeaderOnly
+            or categoryObj.category.separateLine
+        local requiredNewLine = categoryRequiresNewLine
+            or #currentRow == 0
+            or (rowWithNewCategory and #currentRow + categoryItemsCount > AddonNS.Const.ITEMS_PER_ROW)
+            or not rowWithNewCategory
+
+        if i == 1 then
+            currentRowY = currentRowY + AddonNS.Const.CATEGORY_HEIGHT
+            placeHeader(categoryObj, categoryItemsCount)
+        elseif requiredNewLine then
+            if #currentRow > 0 then
+                flushRow()
+            end
+            currentRowY = currentRowY + AddonNS.Const.CATEGORY_HEIGHT + AddonNS.Const.COLUMN_SPACING
+            placeHeader(categoryObj, categoryItemsCount)
+        end
+
+        rowWithNewCategory = true
+
+        if not isHeaderOnly then
+            for j = #items, 1, -1 do
+                local item = items[j]
+                if item ~= AddonNS.itemButtonPlaceholder then
+                    table.insert(currentRow, item)
+                    if #currentRow >= AddonNS.Const.ITEMS_PER_ROW then
+                        flushRow()
+                    end
+                end
+            end
+        end
+    end
+
+    if #currentRow > 0 then
+        flushRow()
+    end
+
+    return currentRowY
+end
+
 -- Forward declarations so refresh() can call these; the function bodies are
 -- defined below alongside the BankPanel hook installation.
 local reparentAutoDepositFrame
 local reparentMoneyFrame
 
+-- Same re-entry guard as bagView: Categorize() can synchronously fire
+-- CATEGORIZER_CATEGORIES_UPDATED via ContinueOnItemLoad in custom.lua, which
+-- would re-enter refresh and wipe arrangedItems mid-iteration. Drop nested
+-- calls; subsequent events trigger fresh refreshes.
 local refreshing = false
 
 local function refresh()
     if refreshing then return end
     refreshing = true
-
-    pool:ReleaseAll()
-    for k in pairs(wrappersByBagSlot) do wrappersByBagSlot[k] = nil end
 
     local activeBankType = getActiveBankType()
     local tabs = tabsForBankType(activeBankType)
@@ -148,58 +328,29 @@ local function refresh()
     end
 
     reparentAutoDepositFrame()
-    reparentMoneyFrame()
+    reparentMoneyFrame(activeBankType)
 
-    -- Total items per row = ITEMS_PER_ROW (items per category column = 4) times
-    -- the user-configured column count for this scope (5-10 for bank scopes).
-    -- Falls back to the minimum 5 if CategoryStore is unavailable, giving a
-    -- 20-wide grid that's far better than the 4-wide default.
-    local columnCount = 5
-    if AddonNS.CategoryStore and AddonNS.CategoryStore.GetColumnCount then
-        columnCount = AddonNS.CategoryStore:GetColumnCount(scopeLabel) or columnCount
-    end
-    local itemsPerRow = AddonNS.Const.ITEMS_PER_ROW * columnCount
+    acquireAndCategorize(scopeLabel, tabs)
+    hideAllHeaders()
+
+    local categoryAssignments = AddonNS.Categories:ArrangeCategoriesIntoColumns(arrangedItems, scopeLabel)
 
     local itemSize = ITEM_SIZE + AddonNS.Const.ORIGINAL_SPACING
-    local row, col = 0, 0
+    local columnSize = itemSize * AddonNS.Const.ITEMS_PER_ROW + AddonNS.Const.COLUMN_SPACING
+    local isCategoriesConfigMode = AddonNS.BagViewState:IsCategoriesConfigMode()
 
-    local function renderTab(bagID, scope)
-        local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
-        for slotID = 1, numSlots do
-            local wrapper = pool:Acquire()
-            wrapper:SetParent(panel)
-            local btn = wrapper.button
-            btn:SetBagID(bagID)
-            btn:SetID(slotID)
-            btn:UpdateExtended()
-            paintItemButton(btn, bagID, slotID)
-            btn.MyBagsScope = scope
-
-            wrapper:ClearAllPoints()
-            wrapper:SetPoint(
-                "TOPLEFT", panel, "TOPLEFT",
-                PANEL_PAD_X + col * itemSize,
-                -(PANEL_TOP_BELOW_CHROME + row * itemSize)
-            )
-            wrapper:Show()
-
-            wrappersByBagSlot[bagID .. ":" .. slotID] = wrapper
-
-            col = col + 1
-            if col >= itemsPerRow then
-                col = 0
-                row = row + 1
-            end
+    local maxColumnBottomY = 0
+    for colIndex, categoryObjs in ipairs(categoryAssignments) do
+        local columnStartX = PANEL_PAD_X + (colIndex - 1) * columnSize
+        local columnBottom = placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode, scopeLabel)
+        if columnBottom > maxColumnBottomY then
+            maxColumnBottomY = columnBottom
         end
     end
 
-    for _, bagID in ipairs(tabs) do
-        renderTab(bagID, scopeLabel)
-    end
-
-    local rowCount = (col > 0) and (row + 1) or row
-    local panelWidth = PANEL_PAD_X * 2 + itemsPerRow * itemSize
-    local panelHeight = PANEL_TOP_BELOW_CHROME + rowCount * itemSize + PANEL_PAD_BOTTOM
+    local numColumns = math.max(#categoryAssignments, 1)
+    local panelWidth = PANEL_PAD_X * 2 + numColumns * columnSize - AddonNS.Const.COLUMN_SPACING
+    local panelHeight = PANEL_TOP_BELOW_CHROME + maxColumnBottomY + PANEL_PAD_BOTTOM
     panel:SetSize(panelWidth, panelHeight)
 
     refreshing = false
@@ -398,9 +549,20 @@ end
 -- DoesBankTypeSupportMoneyTransfer, and width auto-sizes (394 with buttons,
 -- 180 without) via UpdateMoneyDisplayAnchoring. So we only own position +
 -- strata. Same pattern (and same legacy-refresh hook) as AutoDepositFrame.
-function reparentMoneyFrame()
+function reparentMoneyFrame(activeBankType)
     if not BankPanel or not BankPanel.MoneyFrame then return end
     local mf = BankPanel.MoneyFrame
+
+    -- BankPanel.bankType is nil until something calls SetBankType. Without
+    -- it, the SetParent below re-fires Blizzard's MoneyFrame:OnShow ->
+    -- Refresh chain, which calls WithdrawButton:Refresh ->
+    -- IsActiveBankTypeLocked -> C_Bank.FetchBankLockedReason(nil) and errors
+    -- (BankFrame.lua:785). SetBankType is safe before BankPanel:IsShown()
+    -- (it gates Reset on IsShown internally). Our SetBankType hook re-enters
+    -- refresh; the `refreshing` guard above catches the reentry.
+    if BankPanel.SetBankType and not BankPanel:GetActiveBankType() then
+        BankPanel:SetBankType(activeBankType or getActiveBankType())
+    end
 
     mf:SetParent(panel)
     mf:SetFrameStrata(panel:GetFrameStrata())
@@ -439,3 +601,14 @@ eventFrame:SetScript("OnEvent", function(_, event)
         refresh()
     end
 end)
+
+-- Custom events: relayout when categorization changes (async ContinueOnItemLoad
+-- callbacks reclassify items) or a header gets collapsed/uncollapsed. Mirrors
+-- bagView.lua's subscription block. Drag-drop / config-mode events land in
+-- later substages once those code paths exist on the bank panel.
+local function refreshIfShown()
+    if panel:IsShown() then refresh() end
+end
+local Events = AddonNS.Const.Events
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORIZER_CATEGORIES_UPDATED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.COLLAPSED_CHANGED, refreshIfShown)
