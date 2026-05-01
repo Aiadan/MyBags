@@ -799,6 +799,14 @@ eventFrame:RegisterEvent("BANKFRAME_CLOSED")
 eventFrame:RegisterEvent("BAG_UPDATE")
 eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
 eventFrame:RegisterEvent("INVENTORY_SEARCH_UPDATE")
+-- ITEM_LOCK_CHANGED fires on every slot lock/unlock transition (pickup +
+-- release). Without it, dragging an item to a category header leaves the
+-- icon greyed: ITEM_MOVED fires before ClearCursor in dragndrop.lua:354-355,
+-- so our refresh paints isLocked=true, then the slot unlocks but no event
+-- in our subscription set covers that transition until an unrelated
+-- BAG_UPDATE_DELAYED eventually fires. Mirrors Blizzard's own
+-- ContainerFrame.lua:551 handler which calls UpdateLockedItem on this event.
+eventFrame:RegisterEvent("ITEM_LOCK_CHANGED")
 eventFrame:SetScript("OnEvent", function(_, event)
     if event == "BANKFRAME_OPENED" then
         tryInstallHooks()
@@ -813,12 +821,22 @@ eventFrame:SetScript("OnEvent", function(_, event)
 end)
 
 -- Custom events: relayout when categorization changes (async ContinueOnItemLoad
--- callbacks reclassify items) or a header gets collapsed/uncollapsed. Mirrors
--- bagView.lua's subscription block. Drag-drop / config-mode events land in
--- later substages once those code paths exist on the bank panel.
+-- callbacks reclassify items), a header gets collapsed/uncollapsed, or an item
+-- is recategorized via drag-to-header. ITEM_MOVED (not ITEM_CATEGORY_CHANGED,
+-- which is defined in init.lua but never fired anywhere) is what
+-- triggerItemMoved emits in dragndrop.lua:160 -- HandleItemReassignment
+-- updates the custom-category assignment table, but custom.lua's
+-- OnItemAssigned doesn't call fireUpdate(), so CATEGORIZER_CATEGORIES_UPDATED
+-- doesn't propagate the recategorization. Subscribing to ITEM_MOVED directly
+-- closes that gap. CATEGORY_MOVED* fire only from header-to-header drags
+-- inside configure mode (not yet exposed on the bank panel), but they're
+-- pre-subscribed so the panel reacts the moment that UI lands.
 local function refreshIfShown()
     if panel:IsShown() then refresh() end
 end
 local Events = AddonNS.Const.Events
 AddonNS.Events:RegisterCustomEvent(Events.CATEGORIZER_CATEGORIES_UPDATED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.COLLAPSED_CHANGED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED_TO_COLUMN, refreshIfShown)

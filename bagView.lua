@@ -572,6 +572,11 @@ eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
 eventFrame:RegisterEvent("INVENTORY_SEARCH_UPDATE")
 eventFrame:RegisterEvent("BANKFRAME_OPENED")
 eventFrame:RegisterEvent("BANKFRAME_CLOSED")
+-- ITEM_LOCK_CHANGED covers the slot-unlock transition that ITEM_MOVED's
+-- pre-ClearCursor ordering misses. See bankPanel.lua's matching block for
+-- the full rationale -- without it, drag-to-recategorize leaves icons
+-- greyed until an unrelated BAG_UPDATE eventually repaints.
+eventFrame:RegisterEvent("ITEM_LOCK_CHANGED")
 eventFrame:SetScript("OnEvent", refreshIfShown)
 
 -- Blizzard's ContainerFrameMixin:UpdateSearchBox unconditionally reparents
@@ -598,7 +603,13 @@ end
 local Events = AddonNS.Const.Events
 AddonNS.Events:RegisterCustomEvent(Events.CATEGORIZER_CATEGORIES_UPDATED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.COLLAPSED_CHANGED, refreshIfShown)
-AddonNS.Events:RegisterCustomEvent(Events.ITEM_CATEGORY_CHANGED, refreshIfShown)
+-- ITEM_MOVED (not ITEM_CATEGORY_CHANGED) is what triggerItemMoved emits in
+-- dragndrop.lua:160 when an item is dropped onto a category header --
+-- ITEM_CATEGORY_CHANGED is defined in init.lua but never fired anywhere.
+-- The legacy bag chrome refreshes via QueueContainerUpdateItemLayout but
+-- our addon-owned panel needs its own subscription to ITEM_MOVED to
+-- relayout under the new category assignment.
+AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED_TO_COLUMN, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, refreshIfShown)
