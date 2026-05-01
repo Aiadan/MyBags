@@ -27,6 +27,7 @@ local wrappersByBagSlot = {}
 local headerFrames = {}
 local activeHeaderCount = 0
 local searchAnchorLocked = false
+local depositZone
 
 -- Per-button paint pipeline. Same as bagView.lua's paintItemButton; the
 -- shared portion will be extracted to myBagsCore.lua in Stage D once both
@@ -197,6 +198,19 @@ local function acquireAndCategorize(scopeLabel, tabs)
             -- pipeline reads it via scopeFromItemButton in categories.lua to
             -- pick scope-specific custom-category visibility.
             btn.MyBagsScope = scopeLabel
+            -- Hook drag scripts once per button (they survive pool reuse).
+            -- HookScript stacks AFTER ContainerFrameItemButtonTemplate's
+            -- secure scripts so Blizzard's bag-slot-to-bag-slot move keeps
+            -- working; our hooks add the cross-category cases. dragHooked
+            -- guards against re-stacking on every refresh -- HookScript is
+            -- additive, not replacing.
+            if not btn.dragHooked then
+                btn:HookScript("OnDragStart", AddonNS.DragAndDrop.itemStartDrag)
+                btn:HookScript("OnDragStop", AddonNS.DragAndDrop.itemStopDrag)
+                btn:HookScript("PreClick", AddonNS.DragAndDrop.itemOnClick)
+                btn:HookScript("OnReceiveDrag", AddonNS.DragAndDrop.itemOnReceiveDrag)
+                btn.dragHooked = true
+            end
 
             wrappersByBagSlot[bagID .. ":" .. slotID] = wrapper
 
@@ -375,12 +389,49 @@ local function refresh()
     local isCategoriesConfigMode = AddonNS.BagViewState:IsCategoriesConfigMode()
 
     local maxColumnBottomY = 0
+    local rightmostColumnBottomY = 0
     for colIndex, categoryObjs in ipairs(categoryAssignments) do
         local columnStartX = PANEL_PAD_X + (colIndex - 1) * columnSize
         local columnBottom = placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode, scopeLabel)
         if columnBottom > maxColumnBottomY then
             maxColumnBottomY = columnBottom
         end
+        rightmostColumnBottomY = columnBottom
+    end
+
+    -- Deposit zone visibility: gated on the active scope having any free
+    -- slot. Anchored to the rightmost column's bottom so it falls naturally
+    -- below the last category there. If categoryAssignments is empty (fresh
+    -- empty bank scope), effectiveColIndex collapses to 0 and the zone lands
+    -- at the panel's left edge with no above-column gap.
+    local hasFreeSlot = false
+    for _, bagID in ipairs(tabs) do
+        if (C_Container.GetContainerNumFreeSlots(bagID) or 0) > 0 then
+            hasFreeSlot = true
+            break
+        end
+    end
+
+    if hasFreeSlot then
+        local effectiveColIndex = math.max(#categoryAssignments - 1, 0)
+        local zoneX = PANEL_PAD_X + effectiveColIndex * columnSize
+        local gap = rightmostColumnBottomY > 0 and AddonNS.Const.COLUMN_SPACING or 0
+        depositZone:ClearAllPoints()
+        depositZone:SetPoint(
+            "TOPLEFT", panel, "TOPLEFT",
+            zoneX,
+            -(PANEL_TOP_BELOW_CHROME + rightmostColumnBottomY + gap)
+        )
+        depositZone:SetWidth(itemSize * AddonNS.Const.ITEMS_PER_ROW)
+        depositZone:SetHeight(AddonNS.Const.CATEGORY_HEIGHT + ITEM_SIZE)
+        depositZone:Show()
+
+        local zoneBottom = rightmostColumnBottomY + gap + AddonNS.Const.CATEGORY_HEIGHT + ITEM_SIZE
+        if zoneBottom > maxColumnBottomY then
+            maxColumnBottomY = zoneBottom
+        end
+    else
+        depositZone:Hide()
     end
 
     local numColumns = math.max(#categoryAssignments, 1)
@@ -473,6 +524,81 @@ local function buildScopeTabs(p)
     p.scopeTabs = tabs
 end
 
+-- Deposit drop zone: a single header + one empty slot rendered below the
+-- rightmost column when the active bank scope has at least one free slot.
+-- Cursor-with-item drops here (or LeftButtonUp clicks) move the item into
+-- the first free slot of the active scope via C_Container.PickupContainerItem.
+-- The next BAG_UPDATE refresh categorizes the deposited item normally via
+-- acquireAndCategorize -- no special "Deposit" pseudo-category is needed
+-- because the zone only exists as drop-target chrome, not as a category that
+-- items live in.
+local function buildDepositZone(p)
+    local zone = CreateFrame("Frame", nil, p)
+    zone:Hide()
+
+    local header = zone:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    header:SetPoint("TOPLEFT", zone, "TOPLEFT", 0, 0)
+    header:SetPoint("TOPRIGHT", zone, "TOPRIGHT", 0, 0)
+    header:SetHeight(AddonNS.Const.CATEGORY_HEIGHT)
+    header:SetJustifyH("LEFT")
+    header:SetJustifyV("MIDDLE")
+    header:SetText("Deposit")
+    zone.header = header
+
+    local slot = CreateFrame("Button", nil, zone, "BackdropTemplate")
+    slot:SetSize(ITEM_SIZE, ITEM_SIZE)
+    slot:SetPoint("TOPLEFT", zone, "TOPLEFT", 0, -AddonNS.Const.CATEGORY_HEIGHT)
+    slot:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    slot:SetBackdropColor(0, 0, 0, 0.7)
+    slot:SetBackdropBorderColor(0.5, 0.5, 0.6, 1)
+    slot:RegisterForDrag("LeftButton")
+    slot:RegisterForClicks("LeftButtonUp")
+
+    local plus = slot:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    plus:SetPoint("CENTER")
+    plus:SetText("+")
+    plus:SetTextColor(0.6, 0.85, 1, 0.9)
+
+    local hl = slot:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.15)
+
+    -- Inner loop walks the active scope's tabs (rebuilt fresh per drop so
+    -- mid-session scope switches always deposit to the currently shown
+    -- scope, not the one cached at zone-creation time).
+    local function depositCursorItem()
+        if not CursorHasItem() then return end
+        local activeBankType = getActiveBankType()
+        local tabs = tabsForBankType(activeBankType)
+        for _, bagID in ipairs(tabs) do
+            local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
+            for slotID = 1, numSlots do
+                if not C_Container.GetContainerItemInfo(bagID, slotID) then
+                    C_Container.PickupContainerItem(bagID, slotID)
+                    return
+                end
+            end
+        end
+    end
+
+    slot:SetScript("OnReceiveDrag", depositCursorItem)
+    slot:SetScript("OnClick", depositCursorItem)
+    slot:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Drop an item here to deposit it into the bank.")
+        GameTooltip:Show()
+    end)
+    slot:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    zone.slot = slot
+    return zone
+end
+
 local function buildBankPanel()
     local p = AddonNS.CreatePanel("MyBagsBankPanel")
     if p.TitleContainer and p.TitleContainer.TitleText then
@@ -497,6 +623,7 @@ end
 
 panel = buildBankPanel()
 pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBankItem", ITEM_SIZE)
+depositZone = buildDepositZone(panel)
 
 -- Bump above MEDIUM (action-bar default) so action-bar button labels and
 -- keybind hint text don't render on top of the panel.

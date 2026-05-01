@@ -23,6 +23,7 @@ local wrappersByBagSlot = {}
 local headerFrames = {}
 local activeHeaderCount = 0
 local searchAnchorLocked = false
+local withdrawZone
 
 -- Replicates the per-button half of ContainerFrameMixin:UpdateItems
 -- (Blizzard ContainerFrame.lua:1030-1078) so icons / quality borders /
@@ -290,12 +291,50 @@ local function refresh()
     local isCategoriesConfigMode = AddonNS.BagViewState:IsCategoriesConfigMode()
 
     local maxColumnBottomY = 0
+    local rightmostColumnBottomY = 0
     for colIndex, categoryObjs in ipairs(categoryAssignments) do
         local columnStartX = PANEL_PAD_X + (colIndex - 1) * columnSize
         local columnBottom = placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode)
         if columnBottom > maxColumnBottomY then
             maxColumnBottomY = columnBottom
         end
+        rightmostColumnBottomY = columnBottom
+    end
+
+    -- Withdraw zone: gated on the addon-owned bank panel being visible AND
+    -- the player having at least one free bag slot. Hidden whenever the bank
+    -- isn't open so it doesn't permanently occupy bag-panel real estate.
+    local bankShown = AddonNS.NewBankPanel and AddonNS.NewBankPanel:IsShown()
+    local hasFreeBagSlot = false
+    if bankShown then
+        for bagID = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
+            if (C_Container.GetContainerNumFreeSlots(bagID) or 0) > 0 then
+                hasFreeBagSlot = true
+                break
+            end
+        end
+    end
+
+    if bankShown and hasFreeBagSlot then
+        local effectiveColIndex = math.max(#categoryAssignments - 1, 0)
+        local zoneX = PANEL_PAD_X + effectiveColIndex * columnSize
+        local gap = rightmostColumnBottomY > 0 and AddonNS.Const.COLUMN_SPACING or 0
+        withdrawZone:ClearAllPoints()
+        withdrawZone:SetPoint(
+            "TOPLEFT", panel, "TOPLEFT",
+            zoneX,
+            -(PANEL_TOP_BELOW_CHROME + rightmostColumnBottomY + gap)
+        )
+        withdrawZone:SetWidth(itemSize * AddonNS.Const.ITEMS_PER_ROW)
+        withdrawZone:SetHeight(AddonNS.Const.CATEGORY_HEIGHT + ITEM_SIZE)
+        withdrawZone:Show()
+
+        local zoneBottom = rightmostColumnBottomY + gap + AddonNS.Const.CATEGORY_HEIGHT + ITEM_SIZE
+        if zoneBottom > maxColumnBottomY then
+            maxColumnBottomY = zoneBottom
+        end
+    else
+        withdrawZone:Hide()
     end
 
     local numColumns = math.max(#categoryAssignments, 1)
@@ -312,6 +351,73 @@ local function refresh()
     end
 
     refreshing = false
+end
+
+-- Withdraw drop zone: mirror of bankPanel's deposit zone. Appears below the
+-- rightmost column when the addon-owned bank panel is visible AND the player
+-- has at least one free bag slot. Cursor-with-item drops here move the item
+-- into the first free bag slot via PickupContainerItem; no source-aware logic
+-- is needed because the cursor item is just placed wherever the open slot is.
+local function buildWithdrawZone(p)
+    local zone = CreateFrame("Frame", nil, p)
+    zone:Hide()
+
+    local header = zone:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    header:SetPoint("TOPLEFT", zone, "TOPLEFT", 0, 0)
+    header:SetPoint("TOPRIGHT", zone, "TOPRIGHT", 0, 0)
+    header:SetHeight(AddonNS.Const.CATEGORY_HEIGHT)
+    header:SetJustifyH("LEFT")
+    header:SetJustifyV("MIDDLE")
+    header:SetText("Withdraw")
+    zone.header = header
+
+    local slot = CreateFrame("Button", nil, zone, "BackdropTemplate")
+    slot:SetSize(ITEM_SIZE, ITEM_SIZE)
+    slot:SetPoint("TOPLEFT", zone, "TOPLEFT", 0, -AddonNS.Const.CATEGORY_HEIGHT)
+    slot:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    slot:SetBackdropColor(0, 0, 0, 0.7)
+    slot:SetBackdropBorderColor(0.5, 0.5, 0.6, 1)
+    slot:RegisterForDrag("LeftButton")
+    slot:RegisterForClicks("LeftButtonUp")
+
+    local plus = slot:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    plus:SetPoint("CENTER")
+    plus:SetText("+")
+    plus:SetTextColor(0.6, 0.85, 1, 0.9)
+
+    local hl = slot:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.15)
+
+    local function withdrawCursorItem()
+        if not CursorHasItem() then return end
+        for bagID = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
+            local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
+            for slotID = 1, numSlots do
+                if not C_Container.GetContainerItemInfo(bagID, slotID) then
+                    C_Container.PickupContainerItem(bagID, slotID)
+                    return
+                end
+            end
+        end
+    end
+
+    slot:SetScript("OnReceiveDrag", withdrawCursorItem)
+    slot:SetScript("OnClick", withdrawCursorItem)
+    slot:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Drop an item here to withdraw it into your bag.")
+        GameTooltip:Show()
+    end)
+    slot:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    zone.slot = slot
+    return zone
 end
 
 local function buildBagPanel()
@@ -354,6 +460,7 @@ end
 
 panel = buildBagPanel()
 pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBagItem", ITEM_SIZE)
+withdrawZone = buildWithdrawZone(panel)
 
 -- Reparent the global search box to our panel so users can type to filter.
 -- Blizzard's SetItemSearch (driven by this box's OnTextChanged) updates the
@@ -437,10 +544,16 @@ local function refreshIfShown()
     end
 end
 
+-- BANKFRAME_OPENED/CLOSED drive withdraw-zone visibility: the zone shows
+-- only while the bank is open, so we need a refresh when bank state flips
+-- to add or remove the zone (otherwise it'd stay in whatever state it was
+-- in when the most recent BAG_UPDATE fired).
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("BAG_UPDATE")
 eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
 eventFrame:RegisterEvent("INVENTORY_SEARCH_UPDATE")
+eventFrame:RegisterEvent("BANKFRAME_OPENED")
+eventFrame:RegisterEvent("BANKFRAME_CLOSED")
 eventFrame:SetScript("OnEvent", refreshIfShown)
 
 -- Blizzard's ContainerFrameMixin:UpdateSearchBox unconditionally reparents

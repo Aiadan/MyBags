@@ -44,6 +44,7 @@ globals = {
     "ContainerFrame_GetContainerNumSlots",
     "CreateFrame",
     "CreateFramePool",
+    "CursorHasItem",
     "DEFAULT_CHAT_FRAME",
     "EditModeUtil",
     "Enum",
