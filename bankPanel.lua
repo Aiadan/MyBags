@@ -99,9 +99,10 @@ local function getPurchasedTabIds(activeBankType)
     return tabIds
 end
 
--- Forward declaration so refresh() can call this; the function body is defined
--- below alongside the BankPanel hook installation.
+-- Forward declarations so refresh() can call these; the function bodies are
+-- defined below alongside the BankPanel hook installation.
 local reparentAutoDepositFrame
+local reparentMoneyFrame
 
 local refreshing = false
 
@@ -147,6 +148,7 @@ local function refresh()
     end
 
     reparentAutoDepositFrame()
+    reparentMoneyFrame()
 
     -- Total items per row = ITEMS_PER_ROW (items per category column = 4) times
     -- the user-configured column count for this scope (5-10 for bank scopes).
@@ -337,7 +339,10 @@ local function tryInstallHooks()
     end)
     if AddonNS.BankView and AddonNS.BankView.Refresh then
         hooksecurefunc(AddonNS.BankView, "Refresh", function()
-            if panel:IsShown() then reparentAutoDepositFrame() end
+            if panel:IsShown() then
+                reparentAutoDepositFrame()
+                reparentMoneyFrame()
+            end
         end)
     end
     hooksInstalled = true
@@ -360,7 +365,10 @@ function reparentAutoDepositFrame()
     frame:SetFrameStrata(panel:GetFrameStrata())
     frame:SetFrameLevel(panel:GetFrameLevel() + 10)
     frame:ClearAllPoints()
-    frame:SetPoint("BOTTOM", panel, "BOTTOM", 0, 6)
+    -- Left-aligned (was BOTTOM,0,6 in step 2). Step 3 puts the warband
+    -- MoneyFrame at BOTTOMRIGHT; centering this frame would have its 256-wide
+    -- DepositButton overlap MoneyFrame's 394-wide warband layout.
+    frame:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 12, 6)
     frame:Show()
 
     -- Children retain their original strata at SetParent / SetFrameStrata.
@@ -369,7 +377,7 @@ function reparentAutoDepositFrame()
     -- Same root cause as the action-bar overlap fix earlier this session.
     if db then
         db:ClearAllPoints()
-        db:SetPoint("CENTER", frame, "CENTER", 0, 0)
+        db:SetPoint("LEFT", frame, "LEFT", 0, 0)
         db:SetWidth(256)
         db:SetFrameStrata(panel:GetFrameStrata())
         db:SetFrameLevel(panel:GetFrameLevel() + 11)
@@ -381,6 +389,36 @@ function reparentAutoDepositFrame()
         cb:SetFrameStrata(panel:GetFrameStrata())
         cb:SetFrameLevel(panel:GetFrameLevel() + 11)
     end
+end
+
+-- Reparent BankPanel.MoneyFrame (the gold display + Withdraw/Deposit money
+-- buttons used on the warband bank). Blizzard's BankPanelMoneyFrameMixin
+-- handles all the scope-aware behavior: MoneyDisplay flips ACCOUNT/PLAYER
+-- via GetBestMoneyType, Withdraw/Deposit buttons gate on
+-- DoesBankTypeSupportMoneyTransfer, and width auto-sizes (394 with buttons,
+-- 180 without) via UpdateMoneyDisplayAnchoring. So we only own position +
+-- strata. Same pattern (and same legacy-refresh hook) as AutoDepositFrame.
+function reparentMoneyFrame()
+    if not BankPanel or not BankPanel.MoneyFrame then return end
+    local mf = BankPanel.MoneyFrame
+
+    mf:SetParent(panel)
+    mf:SetFrameStrata(panel:GetFrameStrata())
+    mf:SetFrameLevel(panel:GetFrameLevel() + 10)
+    mf:ClearAllPoints()
+    mf:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -12, 6)
+
+    -- Same strata-inheritance gotcha as AutoDepositFrame children: SetParent
+    -- doesn't propagate strata, so without these explicit calls the children
+    -- render on BankPanel's MEDIUM strata and end up behind panel chrome.
+    local function bumpChild(child, levelOffset)
+        if not child then return end
+        child:SetFrameStrata(panel:GetFrameStrata())
+        child:SetFrameLevel(panel:GetFrameLevel() + levelOffset)
+    end
+    bumpChild(mf.MoneyDisplay, 11)
+    bumpChild(mf.WithdrawButton, 11)
+    bumpChild(mf.DepositButton, 11)
 end
 
 -- BANKFRAME_OPENED fires when the player interacts with a bank NPC; CLOSED
