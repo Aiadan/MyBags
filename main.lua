@@ -68,7 +68,7 @@ end
 AddonNS.TriggerContainerOnTokenWatchChanged = triggerContainerOnTokenWatchChanged;
 
 triggerContainerUpdateItemLayout = function()
-    securecallfunction(container.UpdateItemLayout, container);
+    securecallfunction(AddonNS.ApplyMyBagsLayout, container);
 end
 
 AddonNS.TriggerContainerUpdateItemLayout = triggerContainerUpdateItemLayout;

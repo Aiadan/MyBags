@@ -1,0 +1,473 @@
+local addonName, AddonNS = ...
+
+-- Stage B.2: addon-owned bag panel with categorized layout.
+-- Items are categorized via the existing categorizer pipeline, grouped into
+-- columns via Categories:ArrangeCategoriesIntoColumns, then placed in a
+-- per-column grid. Search, drag-drop hooks, and category headers come in
+-- subsequent steps.
+
+local ITEM_SIZE = 37
+local PANEL_PAD_X = 12
+local PANEL_TOP_BELOW_CHROME = 50
+local PANEL_PAD_BOTTOM = 36
+
+local isCollapsed = AddonNS.Collapsed.isCollapsed
+
+local panel
+local pool
+local applyBagBarLayout
+
+-- Persistent state across refreshes. Cleared at the start of each refresh.
+local arrangedItems = {}
+local wrappersByBagSlot = {}
+local headerFrames = {}
+local activeHeaderCount = 0
+local searchAnchorLocked = false
+
+-- Replicates the per-button half of ContainerFrameMixin:UpdateItems
+-- (Blizzard ContainerFrame.lua:1030-1078) so icons / quality borders /
+-- counts / quest markers / cooldowns paint correctly on our pool's buttons.
+local function paintItemButton(btn, bagID, slotID)
+    local info = C_Container.GetContainerItemInfo(bagID, slotID)
+    local texture = info and info.iconFileID
+    local itemCount = info and info.stackCount
+    local locked = info and info.isLocked
+    local quality = info and info.quality
+    local readable = info and info.IsReadable
+    local itemLink = info and info.hyperlink
+    local isFiltered = info and info.isFiltered
+    local noValue = info and info.hasNoValue
+    local isBound = info and info.isBound
+    local questInfo = C_Container.GetContainerItemQuestInfo(bagID, slotID)
+
+    ClearItemButtonOverlay(btn)
+    btn:SetHasItem(texture)
+    btn:SetItemButtonTexture(texture)
+    SetItemButtonQuality(btn, quality, itemLink, false, isBound)
+    SetItemButtonCount(btn, itemCount)
+    SetItemButtonDesaturated(btn, locked)
+    btn:UpdateQuestItem(questInfo.isQuestItem, questInfo.questID, questInfo.isActive)
+    btn:UpdateNewItem(quality)
+    btn:UpdateJunkItem(quality, noValue)
+    btn:UpdateCooldown(texture)
+    btn:SetReadable(readable)
+    btn:SetMatchesSearch(not isFiltered)
+    -- ContainerFrameItemButtonTemplate has hidden="true" (ContainerFrame.xml:77);
+    -- mirrors Blizzard UpdateItems' final per-button Show().
+    btn:Show()
+end
+
+-- Clears arrangedItems and wrappersByBagSlot in place (preserving identity --
+-- arrangedItems is captured by closures elsewhere if we ever expose it).
+local function resetState()
+    for k in pairs(arrangedItems) do arrangedItems[k] = nil end
+    for k in pairs(wrappersByBagSlot) do wrappersByBagSlot[k] = nil end
+end
+
+-- Lazily creates a category-header frame at slot i in headerFrames.
+-- DragAndDrop.categoryOnMouseUp dispatches click-to-collapse (cursor empty)
+-- vs drop-to-recategorize (cursor holding item) based on cursor state.
+-- DragAndDrop.categoryOnReceiveDrag handles the cross-category item move
+-- when a drop lands on the header. self.ItemCategory is the field name
+-- both handlers expect; self.MyBagsScope tells getScopeFromButton this
+-- header is bag-scope. Backdrop / hover styling / configure-mode controls
+-- land in later substages of B.5.
+local function ensureHeader(i)
+    local h = headerFrames[i]
+    if not h then
+        h = CreateFrame("Frame", nil, panel)
+        h:SetHeight(AddonNS.Const.CATEGORY_HEIGHT)
+        h.MyBagsScope = "bag"
+        h:EnableMouse(true)
+        h:SetScript("OnMouseUp", AddonNS.DragAndDrop.categoryOnMouseUp)
+        h:SetScript("OnReceiveDrag", AddonNS.DragAndDrop.categoryOnReceiveDrag)
+        h.text = h:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        h.text:SetAllPoints(h)
+        h.text:SetJustifyH("LEFT")
+        h.text:SetJustifyV("MIDDLE")
+        h.text:SetWordWrap(false)
+        headerFrames[i] = h
+    end
+    return h
+end
+
+local function hideAllHeaders()
+    for i = 1, activeHeaderCount do
+        local h = headerFrames[i]
+        if h then
+            h:Hide()
+            h:ClearAllPoints()
+        end
+    end
+    activeHeaderCount = 0
+end
+
+-- Locks the panel's TOPRIGHT corner to its current screen position the first
+-- time search is active in a session. Without this, filtering jitters the
+-- panel because the default CENTER anchor causes resize-from-center on every
+-- keystroke. TOPRIGHT matches the search box's own anchor, so the user's
+-- typing target stays still while the panel collapses leftward+downward.
+-- One-shot: we don't unlock on clear (re-anchoring then would re-introduce
+-- the jitter we're trying to prevent). User can drag to relocate.
+local function applySearchAnchorLock()
+    if searchAnchorLocked then return end
+    if not (BagItemSearchBox and BagItemSearchBox:GetText() ~= "") then return end
+    local top, right = panel:GetTop(), panel:GetRight()
+    if top and right then
+        panel:ClearAllPoints()
+        panel:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", right, top)
+        searchAnchorLocked = true
+    end
+end
+
+-- Step 1: acquire a wrapper per bag slot, paint its button, categorize.
+-- Wrappers default hidden; the layout step shows the ones it places.
+local function acquireAndCategorize()
+    pool:ReleaseAll()
+    resetState()
+
+    local searchActive = BagItemSearchBox and BagItemSearchBox:GetText() ~= ""
+
+    for bagID = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
+        local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
+        for slotID = 1, numSlots do
+            local wrapper = pool:Acquire()
+            wrapper:SetParent(panel)
+            wrapper:Hide()
+
+            local btn = wrapper.button
+            btn:SetBagID(bagID)
+            btn:SetID(slotID)
+            btn:UpdateExtended()
+            paintItemButton(btn, bagID, slotID)
+            btn.MyBagsScope = "bag"
+            -- Hook drag scripts once per button (they survive pool reuse).
+            -- HookScript stacks AFTER ContainerFrameItemButtonTemplate's
+            -- secure scripts so Blizzard's bag-slot-to-bag-slot move keeps
+            -- working; our hooks add the cross-category cases.
+            if not btn.dragHooked then
+                btn:HookScript("OnDragStart", AddonNS.DragAndDrop.itemStartDrag)
+                btn:HookScript("OnDragStop", AddonNS.DragAndDrop.itemStopDrag)
+                btn:HookScript("PreClick", AddonNS.DragAndDrop.itemOnClick)
+                btn:HookScript("OnReceiveDrag", AddonNS.DragAndDrop.itemOnReceiveDrag)
+                btn.dragHooked = true
+            end
+
+            local key = bagID .. ":" .. slotID
+            wrappersByBagSlot[key] = wrapper
+
+            local info = AddonNS.ContainerItemInfoCache:Get(bagID, slotID)
+            btn.ItemCategory = nil
+            if info then
+                local realInfo = C_Container.GetContainerItemInfo(bagID, slotID)
+                local isFiltered = realInfo and realInfo.isFiltered
+                local category = AddonNS.Categories:Categorize(info.itemID, btn)
+                btn.ItemCategory = category
+                if isFiltered then
+                    AddonNS.SearchCategoryBaseline:Add(arrangedItems, category, btn, false, true)
+                else
+                    AddonNS.SearchCategoryBaseline:Add(arrangedItems, category, btn, true, searchActive)
+                end
+            end
+        end
+    end
+end
+
+-- Step 2: walk one column's categories and position the wrappers for each
+-- placed item. Mirrors main.lua placeItemsInGrid (line 627). Renders text-only
+-- category headers (B.5 substage 1); backdrop / hover state / configure-mode
+-- controls land in later substages of B.5. Returns the bottom Y of the column
+-- for panel-sizing.
+local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode)
+    local itemSize = ITEM_SIZE + AddonNS.Const.ORIGINAL_SPACING
+    local currentRow = {}
+    local currentRowY = 0
+    local rowWithNewCategory = false
+
+    local function flushRow()
+        for slot, btn in ipairs(currentRow) do
+            local key = btn:GetBagID() .. ":" .. btn:GetID()
+            local wrapper = wrappersByBagSlot[key]
+            if wrapper then
+                wrapper:ClearAllPoints()
+                wrapper:SetPoint(
+                    "TOPLEFT", panel, "TOPLEFT",
+                    columnStartX + (slot - 1) * itemSize,
+                    -(PANEL_TOP_BELOW_CHROME + currentRowY)
+                )
+                wrapper:Show()
+            end
+        end
+        currentRow = {}
+        currentRowY = currentRowY + itemSize
+        rowWithNewCategory = false
+    end
+
+    local function placeHeader(categoryObj, categoryItemsCount)
+        activeHeaderCount = activeHeaderCount + 1
+        local h = ensureHeader(activeHeaderCount)
+        h.ItemCategory = categoryObj.category
+        h:Show()
+        h:ClearAllPoints()
+        h:SetPoint(
+            "TOPLEFT", panel, "TOPLEFT",
+            columnStartX,
+            -(PANEL_TOP_BELOW_CHROME + currentRowY - AddonNS.Const.CATEGORY_HEIGHT)
+        )
+        h:SetWidth(itemSize * AddonNS.Const.ITEMS_PER_ROW)
+        h.text:SetText(categoryObj.category:GetDisplayName(categoryItemsCount))
+    end
+
+    for i, categoryObj in ipairs(categoryObjs) do
+        local items = categoryObj.items or {}
+        local categoryItemsCount = categoryObj.itemsCount or #items
+        local isCategoryCollapsed = isCollapsed(categoryObj.category, "bag")
+        local isHeaderOnly = isCategoryCollapsed or categoryItemsCount == 0
+        local categoryRequiresNewLine = isCategoriesConfigMode
+            or isHeaderOnly
+            or categoryObj.category.separateLine
+        local requiredNewLine = categoryRequiresNewLine
+            or #currentRow == 0
+            or (rowWithNewCategory and #currentRow + categoryItemsCount > AddonNS.Const.ITEMS_PER_ROW)
+            or not rowWithNewCategory
+
+        if i == 1 then
+            currentRowY = currentRowY + AddonNS.Const.CATEGORY_HEIGHT
+            placeHeader(categoryObj, categoryItemsCount)
+        elseif requiredNewLine then
+            if #currentRow > 0 then
+                flushRow()
+            end
+            currentRowY = currentRowY + AddonNS.Const.CATEGORY_HEIGHT + AddonNS.Const.COLUMN_SPACING
+            placeHeader(categoryObj, categoryItemsCount)
+        end
+
+        rowWithNewCategory = true
+
+        if not isHeaderOnly then
+            for j = #items, 1, -1 do
+                local item = items[j]
+                if item ~= AddonNS.itemButtonPlaceholder then
+                    table.insert(currentRow, item)
+                    if #currentRow >= AddonNS.Const.ITEMS_PER_ROW then
+                        flushRow()
+                    end
+                end
+            end
+        end
+    end
+
+    if #currentRow > 0 then
+        flushRow()
+    end
+
+    return currentRowY
+end
+
+-- Categorize() can fire CATEGORIZER_CATEGORIES_UPDATED synchronously when
+-- item data is cached, via ContinueOnItemLoad in Categorizers/custom.lua:773.
+-- That event re-enters refresh, which would wipe our in-progress state mid
+-- iteration. The current refresh has all the data it needs to complete; we
+-- drop nested calls and let subsequent events trigger fresh refreshes once
+-- the cache is stable. See CLAUDE.md "Postmortem: Category layout
+-- displacement bug" for the same mechanism's previous bite.
+local refreshing = false
+
+local function refresh()
+    if refreshing then return end
+    refreshing = true
+
+    applySearchAnchorLock()
+    applyBagBarLayout()
+
+    acquireAndCategorize()
+    hideAllHeaders()
+
+    local categoryAssignments = AddonNS.Categories:ArrangeCategoriesIntoColumns(arrangedItems, "bag")
+
+    local itemSize = ITEM_SIZE + AddonNS.Const.ORIGINAL_SPACING
+    local columnSize = itemSize * AddonNS.Const.ITEMS_PER_ROW + AddonNS.Const.COLUMN_SPACING
+    local isCategoriesConfigMode = AddonNS.BagViewState:IsCategoriesConfigMode()
+
+    local maxColumnBottomY = 0
+    for colIndex, categoryObjs in ipairs(categoryAssignments) do
+        local columnStartX = PANEL_PAD_X + (colIndex - 1) * columnSize
+        local columnBottom = placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode)
+        if columnBottom > maxColumnBottomY then
+            maxColumnBottomY = columnBottom
+        end
+    end
+
+    local numColumns = math.max(#categoryAssignments, 1)
+    local panelWidth = PANEL_PAD_X * 2 + numColumns * columnSize - AddonNS.Const.COLUMN_SPACING
+    local panelHeight = PANEL_TOP_BELOW_CHROME + maxColumnBottomY + PANEL_PAD_BOTTOM
+    panel:SetSize(panelWidth, panelHeight)
+
+    if panel.FreeSlots then
+        local free = 0
+        for bagID = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
+            free = free + (C_Container.GetContainerNumFreeSlots(bagID) or 0)
+        end
+        panel.FreeSlots:SetText(free .. " free")
+    end
+
+    refreshing = false
+end
+
+local function buildBagPanel()
+    local p = AddonNS.CreatePanel("MyBagsBagPanel")
+    if p.TitleContainer and p.TitleContainer.TitleText then
+        p.TitleContainer.TitleText:SetText("MyBags")
+    end
+    if p.CloseButton then
+        p.CloseButton:SetScript("OnClick", function()
+            ToggleBackpack()
+        end)
+    end
+    -- The portrait isn't useful here. Hide PortraitContainer and swap the
+    -- NineSlice border so the top-left corner uses the plain metal art
+    -- (PortraitFrameTemplate's UI-Frame-PortraitMetal-CornerTopLeft includes
+    -- a decorative ring around where the portrait would be).
+    if p.PortraitContainer then
+        p.PortraitContainer:Hide()
+    end
+    if p.SetBorder then
+        p:SetBorder("ButtonFrameTemplateNoPortrait")
+    end
+    -- Player money display in the bottom-right padding region. SmallMoneyFrame
+    -- template handles gold/silver/copper rendering; MoneyFrame_SetType("PLAYER")
+    -- subscribes it to PLAYER_MONEY events so it updates live.
+    local money = CreateFrame("Frame", "MyBagsBagPanelMoneyFrame", p, "SmallMoneyFrameTemplate")
+    MoneyFrame_SetType(money, "PLAYER")
+    money:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -8, 8)
+    p.MoneyFrame = money
+
+    -- Free slot count. Anchored to the left of the money frame so it floats
+    -- with it. Updated every refresh by summing GetContainerNumFreeSlots
+    -- across the player's bags.
+    local freeSlots = p:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    freeSlots:SetPoint("RIGHT", money, "LEFT", -10, 0)
+    p.FreeSlots = freeSlots
+
+    return p
+end
+
+panel = buildBagPanel()
+pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBagItem", ITEM_SIZE)
+
+-- Reparent the global search box to our panel so users can type to filter.
+-- Blizzard's SetItemSearch (driven by this box's OnTextChanged) updates the
+-- per-item isFiltered flag and fires INVENTORY_SEARCH_UPDATE; we refresh on
+-- that event rather than OnTextChanged so isFiltered is current when read.
+-- Guarded by panel:IsShown() because the search box is invisible while our
+-- panel is hidden (a no-op then); the show() path and UpdateSearchBox hook
+-- both call this so the reparent always lands while the panel is visible.
+local function reparentSearchBoxToPanel()
+    if panel:IsShown() and BagItemSearchBox then
+        BagItemSearchBox:SetParent(panel)
+        BagItemSearchBox:ClearAllPoints()
+        BagItemSearchBox:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -36, -28)
+        BagItemSearchBox:SetWidth(150)
+        BagItemSearchBox:Show()
+    end
+end
+
+-- Reparent the 4 character bag slots + reagent bag slot to our panel as a
+-- bag-bar at bottom-left. MainMenuBarBackpackButton is intentionally left
+-- on the main bar so the user keeps that primary affordance there.
+local BAG_SLOT_NAMES = {
+    "CharacterBag0Slot",
+    "CharacterBag1Slot",
+    "CharacterBag2Slot",
+    "CharacterBag3Slot",
+    "CharacterReagentBag0Slot",
+}
+-- BagsBar (parent of these slots in default UI) re-anchors and re-sizes its
+-- children on its own layout passes -- our one-shot setup at init drifts back
+-- to default position by the next refresh. Re-apply on every show()/refresh()
+-- so the layout sticks. Same pattern we use for reparentSearchBoxToPanel.
+-- Forward-declared as `local applyBagBarLayout` near the top of this file so
+-- refresh() (defined earlier) can reference the upvalue.
+function applyBagBarLayout()
+    local x = 8
+    for _, name in ipairs(BAG_SLOT_NAMES) do
+        local slot = _G[name]
+        if slot then
+            slot:SetParent(panel)
+            slot:ClearAllPoints()
+            slot:SetSize(24, 24)
+            slot:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", x, 6)
+            slot:Show()
+            x = x + 26
+        end
+    end
+end
+
+applyBagBarLayout()
+
+AddonNS.HideBlizzardBags()
+AddonNS.BagPanel = panel
+AddonNS.BagView = { Refresh = refresh }
+
+-- UISpecialFrames is WoW's mechanism for "close this frame on Esc and don't
+-- propagate Esc to the main menu." Frame is identified by name string, so
+-- a future rename of MyBagsBagPanel must update here too.
+table.insert(UISpecialFrames, "MyBagsBagPanel")
+
+local function isShown()
+    return panel:IsShown()
+end
+
+local function show()
+    panel:Show()
+    reparentSearchBoxToPanel()
+    applyBagBarLayout()
+    refresh()
+end
+
+local function hide()
+    panel:Hide()
+end
+
+AddonNS.InstallToggleInterceptors(show, hide, isShown)
+
+local function refreshIfShown()
+    if panel:IsShown() then
+        refresh()
+    end
+end
+
+local eventFrame = CreateFrame("Frame")
+eventFrame:RegisterEvent("BAG_UPDATE")
+eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
+eventFrame:RegisterEvent("INVENTORY_SEARCH_UPDATE")
+eventFrame:SetScript("OnEvent", refreshIfShown)
+
+-- Blizzard's ContainerFrameMixin:UpdateSearchBox unconditionally reparents
+-- BagItemSearchBox to its container (ContainerFrame.lua:969-986). It fires
+-- on bag updates / layout passes and would otherwise silently undo our
+-- reparent. Hook the two containers that can claim it (combined view +
+-- backpack). hooksecurefunc on the mixin itself wouldn't work -- Mixin()
+-- copies function references onto instances, so the instance methods are
+-- already separate from the mixin slot.
+reparentSearchBoxToPanel()
+
+if ContainerFrameCombinedBags and ContainerFrameCombinedBags.UpdateSearchBox then
+    hooksecurefunc(ContainerFrameCombinedBags, "UpdateSearchBox", reparentSearchBoxToPanel)
+end
+local backpackFrame = _G.ContainerFrame1
+if backpackFrame and backpackFrame.UpdateSearchBox then
+    hooksecurefunc(backpackFrame, "UpdateSearchBox", reparentSearchBoxToPanel)
+end
+
+-- Custom events: refresh whenever categorization, collapse state, or layout
+-- assignments change. The existing iterator in main.lua subscribes to the
+-- same events for the (now-hidden) ContainerFrameCombinedBags; we duplicate
+-- here so the addon panel stays in sync. Stage D removes the duplicate.
+local Events = AddonNS.Const.Events
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORIZER_CATEGORIES_UPDATED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.COLLAPSED_CHANGED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.ITEM_CATEGORY_CHANGED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED_TO_COLUMN, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, refreshIfShown)

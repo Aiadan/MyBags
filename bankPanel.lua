@@ -1,0 +1,403 @@
+local addonName, AddonNS = ...
+
+-- Stage C.1: addon-owned bank panel.
+-- Mirrors bagView.lua's basic architecture. Renders all tabs of the active
+-- bank scope (character or warband) merged into one grid; switching scopes
+-- in the legacy bank propagates here via a SetBankType hook. Categorization,
+-- search, drag-drop, headers, and chrome land in C.2-C.5. The legacy
+-- bankView.lua continues to operate alongside this; Stage D removes the
+-- duplication.
+
+local ITEM_SIZE = 37
+local PANEL_PAD_X = 12
+local PANEL_TOP_BELOW_CHROME = 50
+local PANEL_PAD_BOTTOM = 36
+
+local panel
+local pool
+
+local wrappersByBagSlot = {}
+
+-- Per-button paint pipeline. Same as bagView.lua's paintItemButton; the
+-- shared portion will be extracted to myBagsCore.lua in Stage D once both
+-- panels stabilize. ContainerFrameItemButtonTemplate's hidden="true" still
+-- requires the trailing btn:Show().
+local function paintItemButton(btn, bagID, slotID)
+    local info = C_Container.GetContainerItemInfo(bagID, slotID)
+    local texture = info and info.iconFileID
+    local itemCount = info and info.stackCount
+    local locked = info and info.isLocked
+    local quality = info and info.quality
+    local readable = info and info.IsReadable
+    local itemLink = info and info.hyperlink
+    local isFiltered = info and info.isFiltered
+    local noValue = info and info.hasNoValue
+    local isBound = info and info.isBound
+    local questInfo = C_Container.GetContainerItemQuestInfo(bagID, slotID)
+
+    ClearItemButtonOverlay(btn)
+    btn:SetHasItem(texture)
+    btn:SetItemButtonTexture(texture)
+    SetItemButtonQuality(btn, quality, itemLink, false, isBound)
+    SetItemButtonCount(btn, itemCount)
+    SetItemButtonDesaturated(btn, locked)
+    btn:UpdateQuestItem(questInfo.isQuestItem, questInfo.questID, questInfo.isActive)
+    btn:UpdateNewItem(quality)
+    btn:UpdateJunkItem(quality, noValue)
+    btn:UpdateCooldown(texture)
+    btn:SetReadable(readable)
+    btn:SetMatchesSearch(not isFiltered)
+    btn:Show()
+end
+
+-- Build the bank-tab bagID lists once. nil entries are skipped (game version
+-- might not define all enum slots), and unowned tabs report 0 slots from
+-- GetContainerNumSlots so they naturally render nothing.
+local CHARACTER_TABS = {}
+local ACCOUNT_TABS = {}
+for i = 1, 6 do
+    local id = Enum.BagIndex["CharacterBankTab_" .. i]
+    if id then table.insert(CHARACTER_TABS, id) end
+end
+for i = 1, 5 do
+    local id = Enum.BagIndex["AccountBankTab_" .. i]
+    if id then table.insert(ACCOUNT_TABS, id) end
+end
+
+-- Scope helpers. BankFrame:GetActiveBankType returns nil when BankPanel isn't
+-- shown (e.g. before first BANKFRAME_OPENED), so we default to Character so
+-- early-init refreshes still produce a coherent grid.
+local function getActiveBankType()
+    if BankFrame and BankFrame.GetActiveBankType then
+        return BankFrame:GetActiveBankType() or Enum.BankType.Character
+    end
+    return Enum.BankType.Character
+end
+
+local function tabsForBankType(bankType)
+    if bankType == Enum.BankType.Account then return ACCOUNT_TABS end
+    return CHARACTER_TABS
+end
+
+local function titleForBankType(bankType)
+    return bankType == Enum.BankType.Account and "MyBags Warband Bank" or "MyBags Bank"
+end
+
+-- Pulls the purchased bank tab IDs for the given bank type. Mirrors
+-- bankView.lua's getPurchasedTabIdsForActiveType but reads directly from
+-- C_Bank rather than from a panel cache, since our panel doesn't carry
+-- BankPanel's purchasedBankTabData field.
+local function getPurchasedTabIds(activeBankType)
+    local tabData = C_Bank.FetchPurchasedBankTabData(activeBankType) or {}
+    local tabIds = {}
+    for index = 1, #tabData do
+        local id = tabData[index] and tabData[index].ID
+        if type(id) == "number" and id > 0 then
+            table.insert(tabIds, id)
+        end
+    end
+    return tabIds
+end
+
+-- Forward declaration so refresh() can call this; the function body is defined
+-- below alongside the BankPanel hook installation.
+local reparentAutoDepositFrame
+
+local refreshing = false
+
+local function refresh()
+    if refreshing then return end
+    refreshing = true
+
+    pool:ReleaseAll()
+    for k in pairs(wrappersByBagSlot) do wrappersByBagSlot[k] = nil end
+
+    local activeBankType = getActiveBankType()
+    local tabs = tabsForBankType(activeBankType)
+    local scopeLabel = (activeBankType == Enum.BankType.Account) and "bank-account" or "bank-character"
+
+    if panel.TitleContainer and panel.TitleContainer.TitleText then
+        panel.TitleContainer.TitleText:SetText(titleForBankType(activeBankType))
+    end
+
+    if panel.scopeTabs then
+        for _, t in ipairs(panel.scopeTabs) do
+            if t.bankType == activeBankType then
+                PanelTemplates_SelectTab(t)
+            else
+                PanelTemplates_DeselectTab(t)
+            end
+        end
+    end
+
+    -- Capacity label + purchase-tab visibility. CanPurchaseBankTab returns
+    -- false once the player owns the max tabs OR doesn't have permission;
+    -- HasMaxBankTabs is the explicit "no more tabs to buy" check. We require
+    -- both to gate the +.
+    local tabIds = getPurchasedTabIds(activeBankType)
+    local capacityState = AddonNS.GetBankCapacityState(tabIds)
+    if panel.capacityOverlay and panel.capacityOverlay.label then
+        panel.capacityOverlay.label:SetText(string.format("%d/%d", capacityState.taken, capacityState.total))
+    end
+    if panel.purchaseTabButton then
+        panel.purchaseTabButton.bankType = activeBankType
+        local canBuy = C_Bank.CanPurchaseBankTab and C_Bank.CanPurchaseBankTab(activeBankType)
+        local atMax = C_Bank.HasMaxBankTabs and C_Bank.HasMaxBankTabs(activeBankType)
+        panel.purchaseTabButton:SetShown(canBuy and not atMax)
+    end
+
+    reparentAutoDepositFrame()
+
+    -- Total items per row = ITEMS_PER_ROW (items per category column = 4) times
+    -- the user-configured column count for this scope (5-10 for bank scopes).
+    -- Falls back to the minimum 5 if CategoryStore is unavailable, giving a
+    -- 20-wide grid that's far better than the 4-wide default.
+    local columnCount = 5
+    if AddonNS.CategoryStore and AddonNS.CategoryStore.GetColumnCount then
+        columnCount = AddonNS.CategoryStore:GetColumnCount(scopeLabel) or columnCount
+    end
+    local itemsPerRow = AddonNS.Const.ITEMS_PER_ROW * columnCount
+
+    local itemSize = ITEM_SIZE + AddonNS.Const.ORIGINAL_SPACING
+    local row, col = 0, 0
+
+    local function renderTab(bagID, scope)
+        local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
+        for slotID = 1, numSlots do
+            local wrapper = pool:Acquire()
+            wrapper:SetParent(panel)
+            local btn = wrapper.button
+            btn:SetBagID(bagID)
+            btn:SetID(slotID)
+            btn:UpdateExtended()
+            paintItemButton(btn, bagID, slotID)
+            btn.MyBagsScope = scope
+
+            wrapper:ClearAllPoints()
+            wrapper:SetPoint(
+                "TOPLEFT", panel, "TOPLEFT",
+                PANEL_PAD_X + col * itemSize,
+                -(PANEL_TOP_BELOW_CHROME + row * itemSize)
+            )
+            wrapper:Show()
+
+            wrappersByBagSlot[bagID .. ":" .. slotID] = wrapper
+
+            col = col + 1
+            if col >= itemsPerRow then
+                col = 0
+                row = row + 1
+            end
+        end
+    end
+
+    for _, bagID in ipairs(tabs) do
+        renderTab(bagID, scopeLabel)
+    end
+
+    local rowCount = (col > 0) and (row + 1) or row
+    local panelWidth = PANEL_PAD_X * 2 + itemsPerRow * itemSize
+    local panelHeight = PANEL_TOP_BELOW_CHROME + rowCount * itemSize + PANEL_PAD_BOTTOM
+    panel:SetSize(panelWidth, panelHeight)
+
+    refreshing = false
+end
+
+-- Capacity overlay shows used/total slots for the active scope. Yellow text
+-- mirrors the legacy bankView.lua. Custom-built rather than reparenting
+-- BankPanel.Header because Header carries title text and BankPanel-coupled
+-- refresh logic we don't want.
+local function buildCapacityOverlay(p)
+    local overlay = CreateFrame("Frame", nil, p)
+    overlay:SetSize(50, 20)
+    overlay:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 28, 12)
+
+    local label = overlay:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    label:SetAllPoints()
+    label:SetJustifyH("LEFT")
+    label:SetTextColor(1, 0.82, 0.2, 1)
+
+    overlay.label = label
+    p.capacityOverlay = overlay
+end
+
+-- Red+ button next to the capacity label. Defers the actual purchase to
+-- Blizzard's CONFIRM_BUY_BANK_TAB popup so the gold cost and confirmation
+-- flow stay native.
+local function buildPurchaseTabButton(p)
+    local btn = CreateFrame("Button", nil, p)
+    btn:SetSize(20, 20)
+    btn:SetPoint("LEFT", p.capacityOverlay, "RIGHT", 4, 0)
+
+    local icon = btn:CreateTexture(nil, "ARTWORK")
+    icon:SetAllPoints()
+    icon:SetAtlas("128-RedButton-Plus")
+
+    local highlight = btn:CreateTexture(nil, "HIGHLIGHT")
+    highlight:SetAllPoints()
+    highlight:SetAtlas("128-RedButton-Plus")
+    highlight:SetAlpha(0.55)
+    highlight:SetBlendMode("ADD")
+
+    btn:SetScript("OnClick", function(frame)
+        StaticPopup_Show("CONFIRM_BUY_BANK_TAB", nil, nil, { bankType = frame.bankType })
+    end)
+    btn:SetScript("OnEnter", function(frame)
+        GameTooltip:SetOwner(frame, "ANCHOR_TOP")
+        GameTooltip:SetText("Click to purchase the next bank tab and increase bank capacity.")
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    btn:Hide()
+    p.purchaseTabButton = btn
+end
+
+-- Bank/Warband scope switcher. Built once at panel construction; selection
+-- state is reapplied each refresh from activeBankType. OnClick funnels through
+-- BankPanel:SetBankType, which our hook turns into a refresh -- so a click
+-- here behaves identically to clicking the legacy bank's tab strip.
+local function buildScopeTabs(p)
+    local defs = {
+        { bankType = Enum.BankType.Character, label = "Bank" },
+        { bankType = Enum.BankType.Account, label = "Warband Bank" },
+    }
+    local tabs = {}
+    local prev
+    for _, def in ipairs(defs) do
+        local btn = CreateFrame("Button", nil, p, "PanelTabButtonTemplate")
+        btn:SetText(def.label)
+        btn.bankType = def.bankType
+        if not prev then
+            btn:SetPoint("TOPLEFT", p, "BOTTOMLEFT", 11, 2)
+        else
+            btn:SetPoint("TOPLEFT", prev, "TOPRIGHT", 1, 0)
+        end
+        PanelTemplates_TabResize(btn, 0)
+        btn:SetScript("OnClick", function()
+            if BankPanel and BankPanel.SetBankType then
+                BankPanel:SetBankType(def.bankType)
+            end
+        end)
+        table.insert(tabs, btn)
+        prev = btn
+    end
+    p.scopeTabs = tabs
+end
+
+local function buildBankPanel()
+    local p = AddonNS.CreatePanel("MyBagsBankPanel")
+    if p.TitleContainer and p.TitleContainer.TitleText then
+        p.TitleContainer.TitleText:SetText("MyBags Bank")
+    end
+    if p.CloseButton then
+        p.CloseButton:SetScript("OnClick", function()
+            C_Bank.CloseBankFrame()
+        end)
+    end
+    if p.PortraitContainer then
+        p.PortraitContainer:Hide()
+    end
+    if p.SetBorder then
+        p:SetBorder("ButtonFrameTemplateNoPortrait")
+    end
+    buildCapacityOverlay(p)
+    buildPurchaseTabButton(p)
+    buildScopeTabs(p)
+    return p
+end
+
+panel = buildBankPanel()
+pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBankItem", ITEM_SIZE)
+
+-- Bump above MEDIUM (action-bar default) so action-bar button labels and
+-- keybind hint text don't render on top of the panel.
+panel:SetFrameStrata("HIGH")
+
+-- Position offset from center so the bank panel doesn't stack directly on
+-- the bag panel when both are open. User can drag to relocate.
+panel:ClearAllPoints()
+panel:SetPoint("CENTER", UIParent, "CENTER", -200, 0)
+panel:Hide()
+
+AddonNS.NewBankPanel = panel
+
+-- Hook BankPanel:SetBankType so legacy-bank tab clicks (Bank | Warband Bank)
+-- propagate into our refresh. Deferred to first BANKFRAME_OPENED because
+-- Blizzard_BankFrame is on-demand -- BankPanel may not exist at file load.
+-- Also hook AddonNS.BankView.Refresh so we re-apply our AutoDepositFrame
+-- reparent AFTER the legacy's refreshBottomBar runs -- otherwise the legacy's
+-- deferred refresh re-anchors the deposit button to its own bank panel.
+local hooksInstalled = false
+local function tryInstallHooks()
+    if hooksInstalled then return end
+    if not BankPanel or not BankPanel.SetBankType then return end
+    hooksecurefunc(BankPanel, "SetBankType", function()
+        if panel:IsShown() then refresh() end
+    end)
+    if AddonNS.BankView and AddonNS.BankView.Refresh then
+        hooksecurefunc(AddonNS.BankView, "Refresh", function()
+            if panel:IsShown() then reparentAutoDepositFrame() end
+        end)
+    end
+    hooksInstalled = true
+end
+
+-- Reparent BankPanel.AutoDepositFrame (the bottom-bar with the big red
+-- "Deposit All ..." button and the "Include tradeable reagents" checkbox)
+-- into our panel. Blizzard's mixin handles the scope-aware label flip and
+-- checkbox visibility, so we only own position. Re-applied each refresh
+-- because BankPanel layout passes can re-anchor it back. Forward-declared
+-- as `local reparentAutoDepositFrame` near the top of this file so refresh()
+-- (defined earlier) can reference the upvalue.
+function reparentAutoDepositFrame()
+    if not BankPanel or not BankPanel.AutoDepositFrame then return end
+    local frame = BankPanel.AutoDepositFrame
+    local db = frame.DepositButton
+    local cb = frame.IncludeReagentsCheckbox
+
+    frame:SetParent(panel)
+    frame:SetFrameStrata(panel:GetFrameStrata())
+    frame:SetFrameLevel(panel:GetFrameLevel() + 10)
+    frame:ClearAllPoints()
+    frame:SetPoint("BOTTOM", panel, "BOTTOM", 0, 6)
+    frame:Show()
+
+    -- Children retain their original strata at SetParent / SetFrameStrata.
+    -- Without these explicit calls db/cb stay on BankPanel's MEDIUM strata
+    -- while our panel is HIGH -- shown=true but rendered behind our chrome.
+    -- Same root cause as the action-bar overlap fix earlier this session.
+    if db then
+        db:ClearAllPoints()
+        db:SetPoint("CENTER", frame, "CENTER", 0, 0)
+        db:SetWidth(256)
+        db:SetFrameStrata(panel:GetFrameStrata())
+        db:SetFrameLevel(panel:GetFrameLevel() + 11)
+        db:Show()
+    end
+    if cb then
+        cb:ClearAllPoints()
+        cb:SetPoint("LEFT", db or frame, "RIGHT", 10, 0)
+        cb:SetFrameStrata(panel:GetFrameStrata())
+        cb:SetFrameLevel(panel:GetFrameLevel() + 11)
+    end
+end
+
+-- BANKFRAME_OPENED fires when the player interacts with a bank NPC; CLOSED
+-- fires when the player walks away or closes via C_Bank.CloseBankFrame().
+local eventFrame = CreateFrame("Frame")
+eventFrame:RegisterEvent("BANKFRAME_OPENED")
+eventFrame:RegisterEvent("BANKFRAME_CLOSED")
+eventFrame:RegisterEvent("BAG_UPDATE")
+eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
+eventFrame:SetScript("OnEvent", function(_, event)
+    if event == "BANKFRAME_OPENED" then
+        tryInstallHooks()
+        panel:Show()
+        refresh()
+    elseif event == "BANKFRAME_CLOSED" then
+        panel:Hide()
+    elseif panel:IsShown() then
+        refresh()
+    end
+end)

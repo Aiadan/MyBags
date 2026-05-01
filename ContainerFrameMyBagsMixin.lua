@@ -63,7 +63,14 @@ function ContainerFrameMyBagsMixin:ApplySearchAnchorLock(lockedTop, lockedRight)
     self:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", lockedRight, lockedTop)
 end
 
-function ContainerFrameMyBagsMixin:UpdateItemLayout()
+-- Free function (not a Mixin method). Blizzard's secure ContainerFrame_GenerateFrame
+-- calls container:UpdateItemLayout() and container:EnumerateValidItems() on its
+-- secure dispatch; mixing addon implementations in taints that dispatch and blocks
+-- protected calls like UseContainerItem. Both are kept off ContainerFrameCombinedBags;
+-- this layout runs as a deferred post-pass via the hooksecurefunc + RunNextFrame chain
+-- installed after the Mixin() call below, and the iterator uses
+-- AddonNS.newEnumerateValidItems() directly.
+local function applyMyBagsLayout(self)
     self.MyBags.updateItemLayoutCalledAtLeastOnce = true;
     self.MyBags.arrangedItems = {}
     local itemButtons = {}
@@ -101,12 +108,7 @@ function ContainerFrameMyBagsMixin:UpdateItemLayout()
     self:UpdateFrameSize();
 end
 
--- EnumerateValidItems is intentionally NOT overridden here.
--- Blizzard code calls container:EnumerateValidItems() from secure paths
--- (Update, UpdateItems, UpdateSearchResults, etc.). Overriding it with addon
--- code taints those paths, which during combat causes ADDON_ACTION_FORBIDDEN
--- for protected functions like UseContainerItem. Instead, UpdateItemLayout
--- calls AddonNS.newEnumerateValidItems() directly for the categorized iterator.
+AddonNS.ApplyMyBagsLayout = applyMyBagsLayout
 
 --[[
 Note:
@@ -193,6 +195,17 @@ function ContainerFrameMyBagsMixin:GetRows()
 end
 
 Mixin(ContainerFrameCombinedBags, ContainerFrameMyBagsMixin);
+
+-- Blizzard's secure UpdateItemLayout still runs untouched on the secure dispatch
+-- (ContainerFrame_GenerateFrame -> UpdateItemLayout); we queue applyMyBagsLayout
+-- one frame later via the existing deferred dispatcher. The deferral is load-bearing:
+-- running synchronously here taints bag ItemButton script handlers because addon
+-- code touches the buttons inside the secure dispatch window.
+hooksecurefunc(ContainerFrameCombinedBags, "UpdateItemLayout", function(self)
+    if self == ContainerFrameCombinedBags then
+        AddonNS.QueueContainerUpdateItemLayout()
+    end
+end)
 
 --[[
 This is a workaround for quite and interesting tainting. MatchesBagID is called by MainMenuBarBagButtons (currently line 140)
