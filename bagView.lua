@@ -826,9 +826,21 @@ local function reparentSearchBoxToPanel()
     end
 end
 
--- Reparent the 4 character bag slots + reagent bag slot to our panel as a
--- bag-bar at bottom-left. MainMenuBarBackpackButton is intentionally left
--- on the main bar so the user keeps that primary affordance there.
+-- Bag-bar visibility toggle. Reparent the 4 character bag slots + reagent
+-- bag slot, but keep them collapsed by default behind a +/- button at
+-- bottom-left. Rationale:
+--   1. Bag swapping is rare; an always-visible bag bar clutters the panel.
+--   2. Blizzard's BagsBar runs its own layout pass when the user clicks
+--      the base UI's BagBarExpandToggle arrow (or any other layout
+--      trigger), which iterates these slots by global name and may
+--      anchor/hide them out from under our reparenting. Default-collapsing
+--      means that disruption is invisible. When the user clicks +,
+--      applyBagBarLayout reparents fresh into our panel, overriding any
+--      prior interference. While collapsed, slots are reparented to
+--      SneakyFrame so Blizzard's layout passes cannot show them through
+--      us (same trick myBagsCore uses for ContainerFrames).
+-- MainMenuBarBackpackButton is intentionally left on the main bar so the
+-- user keeps that primary affordance there.
 local BAG_SLOT_NAMES = {
     "CharacterBag0Slot",
     "CharacterBag1Slot",
@@ -836,28 +848,112 @@ local BAG_SLOT_NAMES = {
     "CharacterBag3Slot",
     "CharacterReagentBag0Slot",
 }
--- BagsBar (parent of these slots in default UI) re-anchors and re-sizes its
--- children on its own layout passes -- our one-shot setup at init drifts back
--- to default position by the next refresh. Re-apply on every show()/refresh()
--- so the layout sticks. Same pattern we use for reparentSearchBoxToPanel.
--- Forward-declared as `local applyBagBarLayout` near the top of this file so
--- refresh() (defined earlier) can reference the upvalue.
+
+local BAG_BAR_TOGGLE_X = 8
+local BAG_BAR_TOGGLE_SIZE = 20
+local BAG_BAR_GAP = 6
+local BAG_SLOT_SIZE = 24
+local BAG_SLOT_STRIDE = 26
+local BAG_SLOT_FIRST_X = BAG_BAR_TOGGLE_X + BAG_BAR_TOGGLE_SIZE + BAG_BAR_GAP
+
+local PLUS_GLYPH = "+"
+-- U+2212 MINUS SIGN, written as decimal byte escapes because WoW's Lua 5.1
+-- runtime does not recognize \x.. hex escapes (it silently drops the
+-- backslash, leaving the literal text "xe2x88x92"). 226/136/146 are the
+-- UTF-8 bytes for the same code point. This glyph visually balances "+"
+-- where ASCII hyphen "-" is too thin.
+local MINUS_GLYPH = "\226\136\146"
+
+local bagBarExpanded = false
+local bagBarToggle -- assigned by buildBagBarToggle below
+
+-- Forward-declared as `local applyBagBarLayout` near the top of this file
+-- so refresh() (defined earlier) can reference the upvalue. Re-applies on
+-- every show()/refresh() so transient drift from BagsBar's layout passes
+-- gets corrected -- same pattern we use for reparentSearchBoxToPanel.
 function applyBagBarLayout()
-    local x = 8
-    for _, name in ipairs(BAG_SLOT_NAMES) do
-        local slot = _G[name]
-        if slot then
-            slot:SetParent(panel)
-            slot:ClearAllPoints()
-            slot:SetSize(24, 24)
-            slot:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", x, 6)
-            slot:Show()
-            x = x + 26
+    if bagBarExpanded then
+        local x = BAG_SLOT_FIRST_X
+        for _, name in ipairs(BAG_SLOT_NAMES) do
+            local slot = _G[name]
+            if slot then
+                slot:SetParent(panel)
+                slot:ClearAllPoints()
+                slot:SetSize(BAG_SLOT_SIZE, BAG_SLOT_SIZE)
+                slot:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", x, 6)
+                slot:Show()
+                x = x + BAG_SLOT_STRIDE
+            end
+        end
+    else
+        for _, name in ipairs(BAG_SLOT_NAMES) do
+            local slot = _G[name]
+            if slot then
+                slot:SetParent(AddonNS.SneakyFrame)
+            end
         end
     end
 end
 
+local function setBagBarExpanded(expanded)
+    bagBarExpanded = expanded
+    applyBagBarLayout()
+    if bagBarToggle and bagBarToggle.icon then
+        bagBarToggle.icon:SetText(expanded and MINUS_GLYPH or PLUS_GLYPH)
+    end
+end
+
+local function buildBagBarToggle(p)
+    local b = CreateFrame("Button", nil, p)
+    b:SetSize(BAG_BAR_TOGGLE_SIZE, BAG_BAR_TOGGLE_SIZE)
+    b:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", BAG_BAR_TOGGLE_X, 8)
+    b:SetFrameLevel(p:GetFrameLevel() + 5)
+
+    b.icon = b:CreateFontString(nil, "ARTWORK")
+    b.icon:SetFont(STANDARD_TEXT_FONT, 20, "OUTLINE")
+    b.icon:SetTextColor(1, 0.82, 0, 1)
+    b.icon:SetPoint("CENTER", b, "CENTER", 0, 0)
+    b.icon:SetText(PLUS_GLYPH)
+
+    b.highlight = b:CreateTexture(nil, "HIGHLIGHT")
+    b.highlight:SetAllPoints()
+    b.highlight:SetColorTexture(1, 1, 1, 0.18)
+
+    local function showBagBarTooltip(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        if bagBarExpanded then
+            GameTooltip:SetText("Hide bag slots")
+            GameTooltip:AddLine("Collapse the bag-slot bar.", 1, 1, 1, true)
+        else
+            GameTooltip:SetText("Show bag slots")
+            GameTooltip:AddLine("Expand the bag-slot bar so you can swap or change bags.", 1, 1, 1, true)
+        end
+        GameTooltip:Show()
+    end
+
+    b:SetScript("OnClick", function(self)
+        setBagBarExpanded(not bagBarExpanded)
+        -- Re-run the tooltip build so the just-flipped state's text shows
+        -- without requiring a mouse-leave/re-enter; GameTooltip is a single
+        -- global frame and the SetOwner+SetText+Show pipeline overwrites
+        -- it in place.
+        showBagBarTooltip(self)
+    end)
+    b:SetScript("OnEnter", showBagBarTooltip)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    return b
+end
+
+bagBarToggle = buildBagBarToggle(panel)
 applyBagBarLayout()
+
+-- Reset to collapsed when the panel hides so reopening starts in the
+-- default closed state. Reach via OnHide rather than the addon's hide()
+-- helper because UISpecialFrames Esc-close bypasses that path.
+panel:HookScript("OnHide", function()
+    setBagBarExpanded(false)
+end)
 
 AddonNS.HideBlizzardBags()
 AddonNS.BagPanel = panel

@@ -92,6 +92,7 @@ globals = {
     "SetItemButtonQuality",
     "SLASH_MYBAGS1",
     "SlashCmdList",
+    "STANDARD_TEXT_FONT",
     "StaticPopupDialogs",
     "StaticPopup_Hide",
     "StaticPopup_Show",
