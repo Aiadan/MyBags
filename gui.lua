@@ -334,88 +334,6 @@ function AddonNS.gui:RefreshCategoryDragHints()
     hintTextFrame:Hide()
 end
 
---- draggable frame 
-local draggableFrame = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
-local activeDraggedCategoryName = nil
-local activeDragShiftState = nil
-
-draggableFrame:SetSize(320, AddonNS.Const.CATEGORY_HEIGHT * 3.2)
-draggableFrame:SetBackdrop({
-    bgFile = "Interface/Tooltips/UI-Tooltip-Background",
-    edgeFile = "Interface/Tooltips/UI-Tooltip-Border",
-    edgeSize = 16,
-    insets = { left = 4, right = 4, top = 4, bottom = 4 },
-})
-draggableFrame:SetBackdropColor(0, 0, 0, 0.9)
-draggableFrame:SetMovable(true)
-draggableFrame:SetPoint("CENTER")
-draggableFrame:Hide()
-draggableFrame:SetFrameStrata("TOOLTIP")
-draggableFrame.nameLine = draggableFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-draggableFrame.nameLine:SetPoint("TOPLEFT", draggableFrame, "TOPLEFT", 12, -10)
-draggableFrame.nameLine:SetPoint("TOPRIGHT", draggableFrame, "TOPRIGHT", -12, -10)
-draggableFrame.nameLine:SetJustifyH("LEFT")
-draggableFrame.nameLine:SetWordWrap(false)
-draggableFrame.nameLine:SetTextColor(1, 1, 1, 1)
-draggableFrame.nameLine:SetFontObject("GameFontHighlight")
-draggableFrame.nameLine:SetShadowColor(0, 0, 0, 1)
-draggableFrame.nameLine:SetShadowOffset(1, -1)
-
-draggableFrame.hintLine = draggableFrame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-draggableFrame.hintLine:SetPoint("TOPLEFT", draggableFrame.nameLine, "BOTTOMLEFT", 0, -4)
-draggableFrame.hintLine:SetPoint("TOPRIGHT", draggableFrame, "TOPRIGHT", -12, -4)
-draggableFrame.hintLine:SetJustifyH("LEFT")
-draggableFrame.hintLine:SetWordWrap(true)
-draggableFrame.hintLine:SetShadowColor(0, 0, 0, 1)
-draggableFrame.hintLine:SetShadowOffset(1, -1)
-
-local function refreshDragTooltipText()
-    if not activeDraggedCategoryName then
-        return
-    end
-    local categoryNameText = activeDraggedCategoryName .. "|r"
-    local shiftDown = IsShiftKeyDown()
-    if activeDragShiftState ~= shiftDown then
-        activeDragShiftState = shiftDown
-        if shiftDown then
-            draggableFrame.hintLine:SetText("|cff72f272Moving |r" ..
-                categoryNameText .. "|cff72f272 and all categories below it|r")
-        else
-            draggableFrame.hintLine:SetText("|cff72f272Hold Shift:|r|cffc8c8c8 to move |r" ..
-                categoryNameText .. "|cffc8c8c8 and all categories below it|r")
-        end
-    end
-    draggableFrame.nameLine:SetText(activeDraggedCategoryName)
-end
-
-function draggableFrame:StartDragging()
-    self:SetScript("OnUpdate",
-        function()
-            local x, y = GetCursorPosition()
-            local scale = UIParent:GetEffectiveScale()
-            self:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / scale, y / scale)
-            refreshDragTooltipText()
-        end);
-end
-
-function draggableFrame:StopDragging()
-    self:SetScript("OnUpdate", nil);
-    activeDraggedCategoryName = nil
-    activeDragShiftState = nil
-end
-
-function AddonNS.gui.StartCategoryDragVisual(_, categoryName)
-    activeDraggedCategoryName = categoryName or "Unassigned"
-    refreshDragTooltipText()
-    draggableFrame:Show()
-    draggableFrame:StartDragging()
-end
-
-function AddonNS.gui.StopCategoryDragVisual(_)
-    draggableFrame:Hide()
-    draggableFrame:StopDragging()
-end
-
 backgroundFrame = CreateFrame("Frame", nil, AddonNS.container, "BackdropTemplate")     -- todo: does it need to be some frame with bg, or pure frame would sufficie? I think I was testing it and it didnt work for some reason.
 backgroundFrame.MyBagsScope = "bag"
 backgroundFrame:SetBackdrop({ bgFile = "Interface/Tooltips/UI-Tooltip-Background" })
@@ -927,12 +845,12 @@ function AddonNS.gui.RegenerateCategories(_, yFrameOffset, categoriesGUIInfo)
             f:RegisterForDrag("LeftButton")
             f:SetScript("OnDragStart", function(categoryFrame)
                 -- adjustDraggableFramePositionToMouse()
-                AddonNS.gui:StartCategoryDragVisual(categoryFrame.ItemCategory:GetDisplayName() or "Unassigned")
+                AddonNS.CategoryDragVisuals:Start(categoryFrame.ItemCategory:GetDisplayName() or "Unassigned")
                 AddonNS.DragAndDrop.categoryStartDrag(categoryFrame);
                 PlaySound(1183 );
             end)
             f:SetScript("OnDragStop", function()
-                AddonNS.gui:StopCategoryDragVisual()
+                AddonNS.CategoryDragVisuals:Stop()
                 PlaySound(1200);
             end)
             f.fs = fs;
@@ -1026,12 +944,12 @@ function AddonNS.gui.RegenerateCategories(_, yFrameOffset, categoriesGUIInfo)
             f:SetScript("OnMouseUp", AddonNS.DragAndDrop.categoryOnMouseUp)
             f:SetScript("OnReceiveDrag", AddonNS.DragAndDrop.categoryOnReceiveDrag)
             f:SetScript("OnDragStart", function(categoryFrame)
-                AddonNS.gui:StartCategoryDragVisual(categoryFrame.ItemCategory:GetDisplayName() or "Unassigned")
+                AddonNS.CategoryDragVisuals:Start(categoryFrame.ItemCategory:GetDisplayName() or "Unassigned")
                 AddonNS.DragAndDrop.categoryStartDrag(categoryFrame);
                 PlaySound(1183 );
             end)
             f:SetScript("OnDragStop", function()
-                AddonNS.gui:StopCategoryDragVisual()
+                AddonNS.CategoryDragVisuals:Stop()
                 PlaySound(1200);
             end)
             local label = categoryGUIInfo.category:GetDisplayName(categoryGUIInfo.itemsCount) or "Unassigned"

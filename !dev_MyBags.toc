@@ -39,6 +39,7 @@ main.lua
 taintUtils.lua
 ContainerFrameMyBagsMixin.lua
 FrameParameters.lua
+categoryDragVisuals.lua
 dragndrop.lua
 columnResize.lua
 resizeHandle.lua
