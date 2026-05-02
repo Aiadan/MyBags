@@ -280,11 +280,6 @@ local function forEachCategoryHintFrame(self, visitor)
     for i = 1, #self.categoriesFrames do
         visitor(self.categoriesFrames[i])
     end
-    if AddonNS.BankView and AddonNS.BankView.dropFrames then
-        for i = 1, #AddonNS.BankView.dropFrames do
-            visitor(AddonNS.BankView.dropFrames[i])
-        end
-    end
 end
 
 function AddonNS.gui:SetHoveredCategoryFrame(frame)

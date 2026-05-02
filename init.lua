@@ -102,9 +102,11 @@ function AddonNS:SetNumColumns(count, scope)
     if layoutScope == "bag" then
         AddonNS.QueueContainerUpdateItemLayout()
         AddonNS.TriggerContainerOnTokenWatchChanged()
-    elseif AddonNS.BankView and AddonNS.BankView.QueueRefresh then
-        AddonNS.BankView:QueueRefresh(layoutScope)
     end
+    -- Bank scopes: NewBankPanel currently relies on a follow-up event (item
+    -- move, drag, scope change) to repaint after a column-count change. If
+    -- that proves jarring in practice, add a dedicated COLUMN_COUNT_CHANGED
+    -- event here and have NewBankPanel listen for it.
     return normalized
 end
 

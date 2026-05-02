@@ -71,21 +71,17 @@ end
 local function queueRefreshForScope(scope)
     if scope == "bag" then
         AddonNS.QueueContainerUpdateItemLayout()
-        return
     end
-    if AddonNS.BankView and AddonNS.BankView.QueueRefresh then
-        AddonNS.BankView:QueueRefresh(scope)
-    end
+    -- Bank scopes: NewBankPanel self-refreshes on ITEM_MOVED / CATEGORY_MOVED;
+    -- no explicit dispatch needed here.
 end
 
 local function triggerRefreshForScope(scope)
     if scope == "bag" then
         AddonNS.TriggerContainerOnTokenWatchChanged()
-        return
     end
-    if AddonNS.BankView and AddonNS.BankView.QueueRefresh then
-        AddonNS.BankView:QueueRefresh(scope)
-    end
+    -- Bank scopes: NewBankPanel self-refreshes on ITEM_MOVED / CATEGORY_MOVED;
+    -- no explicit dispatch needed here.
 end
 
 local function hasActiveItemDrag()
@@ -395,10 +391,9 @@ local function GetMouseSectionRelativeToFrame(frame)
 
     -- Determine which section (column) the mouse is in
 
+    -- NewBagPanel/NewBankPanel both use uniform-width columns, so the simple
+    -- proportional formula resolves drops correctly for every scope.
     local scope = frame.MyBagsScope or getScopeFromButton(frame)
-    if scope ~= "bag" and AddonNS.BankView and AddonNS.BankView.ResolveDropColumn then
-        return AddonNS.BankView:ResolveDropColumn(relativeX, scope, frameWidth)
-    end
     return math.floor(relativeX * AddonNS.CategoryStore:GetColumnCount(scope) / frameWidth) + 1
 end
 

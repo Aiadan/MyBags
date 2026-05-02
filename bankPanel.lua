@@ -1114,12 +1114,9 @@ AddonNS.NewBankPanel = panel
 -- Reparent BankItemSearchBox onto our panel. Unlike BagItemSearchBox (which
 -- ContainerFrameMixin:UpdateSearchBox constantly re-parents and we have to
 -- defend on container hooks), BankItemSearchBox is a static parentKey child
--- of BankFrame in BankFrame.xml -- Blizzard never re-parents it in Lua. The
--- only thing that fights us is the legacy bankView's refreshSearchBoxLayout
--- which calls ClearAllPoints + SetPoint("TOPLEFT", BankFrame, ...) every
--- legacy refresh; we re-apply via the AddonNS.BankView.Refresh hook below.
--- Deferred-existence guard because Blizzard_BankFrame is on-demand: at
--- addon load time BankItemSearchBox may not exist yet.
+-- of BankFrame in BankFrame.xml -- Blizzard never re-parents it in Lua, so
+-- the reparent sticks. Deferred-existence guard because Blizzard_BankFrame
+-- is on-demand: at addon load time BankItemSearchBox may not exist yet.
 local function reparentSearchBoxToPanel()
     if panel:IsShown() and BankItemSearchBox then
         BankItemSearchBox:SetParent(panel)
@@ -1133,9 +1130,6 @@ end
 -- Hook BankPanel:SetBankType so legacy-bank tab clicks (Bank | Warband Bank)
 -- propagate into our refresh. Deferred to first BANKFRAME_OPENED because
 -- Blizzard_BankFrame is on-demand -- BankPanel may not exist at file load.
--- Also hook AddonNS.BankView.Refresh so we re-apply our AutoDepositFrame /
--- MoneyFrame / SearchBox reparents AFTER the legacy's refresh runs --
--- otherwise the legacy's deferred refresh re-anchors them back to BankFrame.
 local hooksInstalled = false
 local function tryInstallHooks()
     if hooksInstalled then return end
@@ -1143,15 +1137,6 @@ local function tryInstallHooks()
     hooksecurefunc(BankPanel, "SetBankType", function()
         if panel:IsShown() then refresh() end
     end)
-    if AddonNS.BankView and AddonNS.BankView.Refresh then
-        hooksecurefunc(AddonNS.BankView, "Refresh", function()
-            if panel:IsShown() then
-                reparentAutoDepositFrame()
-                reparentMoneyFrame()
-                reparentSearchBoxToPanel()
-            end
-        end)
-    end
     hooksInstalled = true
 end
 
