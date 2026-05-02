@@ -1203,6 +1203,23 @@ local function tryInstallHooks()
         end
         if panel:IsShown() then refresh() end
     end)
+    -- Override BankFrame.GetActiveBankType to drop the IsShown gate. The
+    -- stock helper (BankFrame.lua:68-70) returns
+    --   self.BankPanel:IsShown() and self.BankPanel:GetActiveBankType() or nil
+    -- which evaluates to nil once BankFrame is reparented to SneakyFrame
+    -- below (BankPanel inherits invisibility -> IsShown false -> short-
+    -- circuits to nil). Blizzard's own callers include ContainerFrame.lua
+    -- :1442, the right-click-to-deposit path:
+    --   C_Container.UseContainerItem(bag, slot, nil, BankFrame:GetActiveBankType(), ...)
+    -- A nil bankType makes the C-side default to Character, so Warband-tab
+    -- right-click deposits silently land in the Character bank.
+    -- BankPanel.bankType is set unconditionally by every SetBankType call
+    -- regardless of visibility, so reading it directly gives the right
+    -- answer for every caller (Blizzard's deposit popups, the right-click
+    -- handler, our own getActiveBankType helper).
+    BankFrame.GetActiveBankType = function(self)
+        return self.BankPanel and self.BankPanel:GetActiveBankType() or nil
+    end
     -- Reparent BankFrame to SneakyFrame so the legacy bank window is hidden
     -- without firing BankFrameMixin:OnHide (which would call CloseBankFrame
     -- and sever the server-side session). Done here rather than at addon
