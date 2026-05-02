@@ -323,7 +323,15 @@ local function acquireAndCategorize()
 
             local info = AddonNS.ContainerItemInfoCache:Get(bagID, slotID)
             btn.ItemCategory = nil
+            btn._myBagsItemId = nil
             if info then
+                -- _myBagsItemId is the cached id ItemsOrder:Sort and
+                -- SortOrder:SortItemButtons key off of (sortOrder.lua:170).
+                -- Without it, the per-item query payload lookup returns nil
+                -- for every button, the comparator branch never fires, and
+                -- table.sort silently no-ops -- which is why category sort
+                -- expressions appear broken on the addon-owned panels.
+                btn._myBagsItemId = info.itemID
                 local realInfo = C_Container.GetContainerItemInfo(bagID, slotID)
                 local isFiltered = realInfo and realInfo.isFiltered
                 local category = AddonNS.Categories:Categorize(info.itemID, btn)
@@ -948,11 +956,15 @@ end
 bagBarToggle = buildBagBarToggle(panel)
 applyBagBarLayout()
 
--- Reset to collapsed when the panel hides so reopening starts in the
--- default closed state. Reach via OnHide rather than the addon's hide()
--- helper because UISpecialFrames Esc-close bypasses that path.
+-- Reset state on hide via OnHide rather than the addon's hide() helper:
+-- UISpecialFrames Esc-close calls panel:Hide() directly, bypassing hide().
+-- Both the bag-bar collapse and the symmetric "exit edit mode if both panels
+-- are hidden" check must live here so Esc-close behaves the same as the
+-- close button / bag button / hide() helper.
 panel:HookScript("OnHide", function()
     setBagBarExpanded(false)
+    local bankShown = AddonNS.NewBankPanel and AddonNS.NewBankPanel:IsShown()
+    AddonNS.BagViewState:ExitConfigModeIfOtherPanelHidden(bankShown)
 end)
 
 AddonNS.HideBlizzardBags()
@@ -976,14 +988,10 @@ local function show()
 end
 
 local function hide()
+    -- Edit-mode reset and bag-bar collapse live in the OnHide hook above so
+    -- Esc-close (UISpecialFrames -> panel:Hide() bypassing hide()) gets the
+    -- same treatment as this path.
     panel:Hide()
-    -- Auto-exit edit mode once *both* panels are hidden, so the user
-    -- doesn't reopen later to a stale toggled-on state. The bank panel's
-    -- BANKFRAME_CLOSED handler does the symmetric check.
-    if AddonNS.BagViewState:IsCategoriesConfigMode()
-        and not (AddonNS.NewBankPanel and AddonNS.NewBankPanel:IsShown()) then
-        AddonNS.BagViewState:SetMode("normal")
-    end
 end
 
 AddonNS.InstallToggleInterceptors(show, hide, isShown)

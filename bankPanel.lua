@@ -452,7 +452,15 @@ local function acquireAndCategorize(scopeLabel, tabs)
 
             local info = AddonNS.ContainerItemInfoCache:Get(bagID, slotID)
             btn.ItemCategory = nil
+            btn._myBagsItemId = nil
             if info then
+                -- _myBagsItemId is the cached id ItemsOrder:Sort and
+                -- SortOrder:SortItemButtons key off of (sortOrder.lua:170).
+                -- Without it, the per-item query payload lookup returns nil
+                -- for every button, the comparator branch never fires, and
+                -- table.sort silently no-ops -- which is why category sort
+                -- expressions appear broken on the addon-owned panels.
+                btn._myBagsItemId = info.itemID
                 -- realInfo (live, not cached) is the source of isFiltered --
                 -- ContainerItemInfoCache holds itemID/etc. but doesn't track
                 -- the per-keystroke filter flag.
@@ -1282,11 +1290,9 @@ eventFrame:SetScript("OnEvent", function(_, event)
     elseif event == "BANKFRAME_CLOSED" then
         panel:Hide()
         -- Auto-exit edit mode once *both* panels are hidden. bagView's
-        -- hide() does the symmetric check from the bag-close path.
-        if AddonNS.BagViewState:IsCategoriesConfigMode()
-            and not (AddonNS.BagPanel and AddonNS.BagPanel:IsShown()) then
-            AddonNS.BagViewState:SetMode("normal")
-        end
+        -- OnHide hook does the symmetric check from the bag-close path.
+        local bagShown = AddonNS.BagPanel and AddonNS.BagPanel:IsShown()
+        AddonNS.BagViewState:ExitConfigModeIfOtherPanelHidden(bagShown)
     elseif panel:IsShown() then
         refresh()
     end
