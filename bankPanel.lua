@@ -13,6 +13,46 @@ local PANEL_PAD_X = 12
 local PANEL_TOP_BELOW_CHROME = 50
 local PANEL_PAD_BOTTOM = 36
 
+-- Bottom-row chrome layout. The bottom of the panel hosts five horizontally
+-- adjacent elements: capacity label + purchase button (left), AutoDepositFrame
+-- (DepositButton + IncludeReagentsCheckbox, middle), and MoneyFrame (right).
+-- Each element has a fixed width Blizzard's templates / our anchors enforce.
+-- We keep them side-by-side, never overlapping; refresh() bumps panelWidth up
+-- to BOTTOM_ROW_MIN_WIDTH(activeBankType) when the natural content width
+-- would be too narrow to fit them.
+local CAPACITY_LABEL_WIDTH = 50
+local CAPACITY_LABEL_X = 28 -- panel-relative left edge of the capacity label
+local CAPACITY_PURCHASE_GAP = 4
+local PURCHASE_BUTTON_WIDTH = 20
+local CAPACITY_DEPOSIT_GAP = 8
+local DEPOSIT_BUTTON_WIDTH = 256
+local DEPOSIT_CHECKBOX_GAP = 10
+-- IncludeReagentsCheckbox is a 24x23 frame; we hide its inline label (180px)
+-- and replace it with a hover tooltip in reparentAutoDepositFrame. The 8px
+-- slack is for visual breathing room between elements.
+local CHECKBOX_AREA_WIDTH = 32
+local CHECKBOX_MONEY_GAP = 8
+local BOTTOM_RIGHT_PAD = 12
+local MONEY_FRAME_PLAYER_WIDTH = 180
+local MONEY_FRAME_WARBAND_WIDTH = 394
+
+-- Where AutoDepositFrame's BOTTOMLEFT anchor lands in panel-coords -- past
+-- the capacity area so the DepositButton never sits behind capacity.
+local DEPOSIT_FRAME_LEFT_X = CAPACITY_LABEL_X + CAPACITY_LABEL_WIDTH
+    + CAPACITY_PURCHASE_GAP + PURCHASE_BUTTON_WIDTH + CAPACITY_DEPOSIT_GAP
+
+local function bottomRowMinWidth(activeBankType)
+    local moneyWidth = (activeBankType == Enum.BankType.Account)
+        and MONEY_FRAME_WARBAND_WIDTH or MONEY_FRAME_PLAYER_WIDTH
+    return DEPOSIT_FRAME_LEFT_X
+        + DEPOSIT_BUTTON_WIDTH
+        + DEPOSIT_CHECKBOX_GAP
+        + CHECKBOX_AREA_WIDTH
+        + CHECKBOX_MONEY_GAP
+        + moneyWidth
+        + BOTTOM_RIGHT_PAD
+end
+
 local isCollapsed = AddonNS.Collapsed.isCollapsed
 
 local panel
@@ -713,6 +753,14 @@ local function refresh()
 
     local numColumns = math.max(#categoryAssignments, 1)
     local panelWidth = PANEL_PAD_X * 2 + numColumns * columnSize - AddonNS.Const.COLUMN_SPACING
+    -- Clamp up to the bottom-row chrome's minimum width so capacity, the
+    -- AutoDepositFrame, and the MoneyFrame all fit side-by-side without
+    -- overlap. Warband scope's 394-wide MoneyFrame is the dominant term
+    -- and forces the panel wider when the warband tab is active.
+    local minWidth = bottomRowMinWidth(activeBankType)
+    if panelWidth < minWidth then
+        panelWidth = minWidth
+    end
     local panelHeight = PANEL_TOP_BELOW_CHROME + maxColumnBottomY + PANEL_PAD_BOTTOM
     panel:SetSize(panelWidth, panelHeight)
 
@@ -744,7 +792,9 @@ end
 -- Capacity overlay shows used/total slots for the active scope. Yellow text
 -- mirrors the legacy bankView.lua. Custom-built rather than reparenting
 -- BankPanel.Header because Header carries title text and BankPanel-coupled
--- refresh logic we don't want.
+-- refresh logic we don't want. Sits in the bottom-left corner; the
+-- AutoDepositFrame is shifted right (in reparentAutoDepositFrame) to
+-- start past CAPACITY_AREA_WIDTH so the two never overlap.
 local function buildCapacityOverlay(p)
     local overlay = CreateFrame("Frame", nil, p)
     overlay:SetSize(50, 20)
@@ -1114,10 +1164,11 @@ function reparentAutoDepositFrame()
     frame:SetFrameStrata(panel:GetFrameStrata())
     frame:SetFrameLevel(panel:GetFrameLevel() + 10)
     frame:ClearAllPoints()
-    -- Left-aligned (was BOTTOM,0,6 in step 2). Step 3 puts the warband
-    -- MoneyFrame at BOTTOMRIGHT; centering this frame would have its 256-wide
-    -- DepositButton overlap MoneyFrame's 394-wide warband layout.
-    frame:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 12, 6)
+    -- Anchored past the capacity area (DEPOSIT_FRAME_LEFT_X) so the
+    -- 256-wide DepositButton sits next to capacity, not behind it. Panel
+    -- width is clamped in refresh() to keep this frame from overlapping
+    -- the right-side MoneyFrame.
+    frame:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", DEPOSIT_FRAME_LEFT_X, 6)
     frame:Show()
 
     -- Children retain their original strata at SetParent / SetFrameStrata.
@@ -1137,6 +1188,27 @@ function reparentAutoDepositFrame()
         cb:SetPoint("LEFT", db or frame, "RIGHT", 10, 0)
         cb:SetFrameStrata(panel:GetFrameStrata())
         cb:SetFrameLevel(panel:GetFrameLevel() + 11)
+
+        -- Hide the inline 180px label and replace it with a hover tooltip so
+        -- the bottom row stays compact. Blizzard's truncation tooltip (from
+        -- TruncatedTooltipFontStringWrapperMixin:OnEnter) is a no-op when
+        -- the text isn't rendered, so our HookScript-added tooltip doesn't
+        -- conflict. _myBagsTooltipWired gates HookScript to fire once -- this
+        -- function runs every refresh, and HookScript stacks handlers.
+        if cb.Text then cb.Text:Hide() end
+        if not cb._myBagsTooltipWired then
+            cb:HookScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                GameTooltip:SetText("Include tradeable reagents")
+                GameTooltip:AddLine(
+                    "When checked, tradeable reagents are included in deposit actions.",
+                    1, 1, 1, true
+                )
+                GameTooltip:Show()
+            end)
+            cb:HookScript("OnLeave", function() GameTooltip:Hide() end)
+            cb._myBagsTooltipWired = true
+        end
     end
 end
 
