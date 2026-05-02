@@ -351,12 +351,18 @@ for i = 1, 5 do
     if id then table.insert(ACCOUNT_TABS, id) end
 end
 
--- Scope helpers. BankFrame:GetActiveBankType returns nil when BankPanel isn't
--- shown (e.g. before first BANKFRAME_OPENED), so we default to Character so
--- early-init refreshes still produce a coherent grid.
+-- Scope helpers. We have to read BankPanel:GetActiveBankType directly rather
+-- than going through BankFrame:GetActiveBankType -- the latter (BankFrame.lua:68)
+-- gates on BankPanel:IsShown(), and with BankFrame reparented to SneakyFrame
+-- by HideBlizzardBank, BankPanel inherits invisibility, so the BankFrame helper
+-- always returns nil. That made every refresh fall through to Character,
+-- producing the "Warband tab is selected but Character slots render" bug.
+-- BankPanel:GetActiveBankType reads BankPanel.bankType directly, which our
+-- scope tab clicks set via BankPanel:SetBankType regardless of visibility.
+-- Fallback to Character covers the pre-first-SetBankType window.
 local function getActiveBankType()
-    if BankFrame and BankFrame.GetActiveBankType then
-        return BankFrame:GetActiveBankType() or Enum.BankType.Character
+    if BankPanel and BankPanel.GetActiveBankType then
+        return BankPanel:GetActiveBankType() or Enum.BankType.Character
     end
     return Enum.BankType.Character
 end
