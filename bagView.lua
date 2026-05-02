@@ -82,6 +82,30 @@ local function ensureHeader(i)
         h:EnableMouse(true)
         h:SetScript("OnMouseUp", AddonNS.DragAndDrop.categoryOnMouseUp)
         h:SetScript("OnReceiveDrag", AddonNS.DragAndDrop.categoryOnReceiveDrag)
+        -- Category drag start is permanent-wired but config-mode gated.
+        -- The wrapper bails early outside config mode -> categoryStartDrag
+        -- never fires -> isCategoryDragActive stays false -> downstream
+        -- category-on-category and category-on-column handlers self-gate
+        -- because they all check isCategoryDragActive before firing.
+        --
+        -- OnDragStop only hides the visual hint frame. We deliberately do
+        -- NOT call cleanUp from OnDragStop: it fires before (or races
+        -- with) the receiver's OnReceiveDrag, so zeroing
+        -- isCategoryDragActive there would make the category-move branch
+        -- in categoryOnReceiveDrag/backgroundOnReceiveDrag silently skip.
+        -- The legacy gui.lua:939 makes the same choice. Receivers' cleanUp
+        -- runs after the move event fires; if no valid drop target was
+        -- hit, stale isCategoryDragActive is harmlessly overwritten by
+        -- the next categoryStartDrag.
+        h:RegisterForDrag("LeftButton")
+        h:SetScript("OnDragStart", function(self)
+            if not AddonNS.BagViewState:IsCategoriesConfigMode() then return end
+            AddonNS.DragAndDrop.categoryStartDrag(self)
+            AddonNS.gui:StartCategoryDragVisual(self.ItemCategory:GetDisplayName() or "Unassigned")
+        end)
+        h:SetScript("OnDragStop", function()
+            AddonNS.gui:StopCategoryDragVisual()
+        end)
         h.text = h:CreateFontString(nil, "ARTWORK", "GameFontNormal")
         h.text:SetAllPoints(h)
         h.text:SetJustifyH("LEFT")
@@ -281,6 +305,16 @@ local function refresh()
     applySearchAnchorLock()
     applyBagBarLayout()
 
+    -- Tint the edit-mode button: gold when active, white otherwise. Visual
+    -- cue that mirrors the legacy's setCogColor behavior in categoriesGUI.lua.
+    if panel.editModeButton and panel.editModeButton.Icon then
+        if AddonNS.BagViewState:IsCategoriesConfigMode() then
+            panel.editModeButton.Icon:SetVertexColor(1, 0.82, 0, 1)
+        else
+            panel.editModeButton.Icon:SetVertexColor(1, 1, 1, 1)
+        end
+    end
+
     acquireAndCategorize()
     hideAllHeaders()
 
@@ -438,6 +472,36 @@ local function buildWithdrawZone(p)
     return zone
 end
 
+-- Edit-mode toggle button (the "gear" affordance). Same UIPanelIconDropdownButtonTemplate
+-- the legacy uses in categoriesGUI.lua:313 -- exposes a .Icon child we can
+-- tint to indicate active vs inactive state. OnClick flips BagViewState mode;
+-- BAG_VIEW_MODE_CHANGED fires from there and triggers refresh, which paints
+-- the icon and (in placeColumn) re-laysout categories one-per-row in config
+-- mode. Right-click settings popover is intentionally not wired -- legacy's
+-- popover lives entirely in categoriesGUI.lua's closure and isn't accessible
+-- from here. Per-category edit/delete buttons are a separate substage.
+local function buildEditModeButton(p)
+    local btn = CreateFrame("Button", nil, p, "UIPanelIconDropdownButtonTemplate")
+    btn:SetSize(20, 20)
+    btn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -190, -28)
+    btn:SetScript("OnClick", function()
+        if AddonNS.BagViewState:IsCategoriesConfigMode() then
+            AddonNS.BagViewState:SetMode("normal")
+        else
+            AddonNS.BagViewState:SetMode("categories_config")
+        end
+    end)
+    btn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Toggle category edit mode")
+        GameTooltip:AddLine("Drag category headers to reorder them across columns.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    p.editModeButton = btn
+    return btn
+end
+
 local function buildBagPanel()
     local p = AddonNS.CreatePanel("MyBagsBagPanel")
     if p.TitleContainer and p.TitleContainer.TitleText then
@@ -479,6 +543,16 @@ end
 panel = buildBagPanel()
 pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBagItem", ITEM_SIZE)
 withdrawZone = buildWithdrawZone(panel)
+buildEditModeButton(panel)
+
+-- Background drop target. backgroundOnReceiveDrag dispatches based on
+-- cursor contents: item drops always work (assigns to the column-tail
+-- category for the column under cursor X); category drops fire only when
+-- isCategoryDragActive is true, which only flips inside config mode (the
+-- OnDragStart wrapper on each header gates that). MyBagsScope is read by
+-- getScopeFromButton inside the dispatcher, so we tag the panel once.
+panel.MyBagsScope = "bag"
+panel:SetScript("OnReceiveDrag", AddonNS.DragAndDrop.backgroundOnReceiveDrag)
 
 -- Reparent the global search box to our panel so users can type to filter.
 -- Blizzard's SetItemSearch (driven by this box's OnTextChanged) updates the

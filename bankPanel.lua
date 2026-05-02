@@ -80,6 +80,18 @@ local function ensureHeader(i)
         h:EnableMouse(true)
         h:SetScript("OnMouseUp", AddonNS.DragAndDrop.categoryOnMouseUp)
         h:SetScript("OnReceiveDrag", AddonNS.DragAndDrop.categoryOnReceiveDrag)
+        -- Category drag start, gated on configure mode. OnDragStop only
+        -- hides the visual hint; see bagView's matching block for why we
+        -- never call cleanUp from OnDragStop.
+        h:RegisterForDrag("LeftButton")
+        h:SetScript("OnDragStart", function(self)
+            if not AddonNS.BagViewState:IsCategoriesConfigMode() then return end
+            AddonNS.DragAndDrop.categoryStartDrag(self)
+            AddonNS.gui:StartCategoryDragVisual(self.ItemCategory:GetDisplayName() or "Unassigned")
+        end)
+        h:SetScript("OnDragStop", function()
+            AddonNS.gui:StopCategoryDragVisual()
+        end)
         h.text = h:CreateFontString(nil, "ARTWORK", "GameFontNormal")
         h.text:SetAllPoints(h)
         h.text:SetJustifyH("LEFT")
@@ -345,6 +357,20 @@ local function refresh()
     local activeBankType = getActiveBankType()
     local tabs = tabsForBankType(activeBankType)
     local scopeLabel = (activeBankType == Enum.BankType.Account) and "bank-account" or "bank-character"
+    -- Tag the panel itself so backgroundOnReceiveDrag (registered at panel
+    -- construction below) routes drops through the active scope's
+    -- categorizer. Updated each refresh because scope flips on Bank/Warband
+    -- tab clicks and our SetBankType hook reruns refresh on each change.
+    panel.MyBagsScope = scopeLabel
+
+    -- Tint edit-mode button: gold when config mode is active, white otherwise.
+    if panel.editModeButton and panel.editModeButton.Icon then
+        if AddonNS.BagViewState:IsCategoriesConfigMode() then
+            panel.editModeButton.Icon:SetVertexColor(1, 0.82, 0, 1)
+        else
+            panel.editModeButton.Icon:SetVertexColor(1, 1, 1, 1)
+        end
+    end
 
     if panel.TitleContainer and panel.TitleContainer.TitleText then
         panel.TitleContainer.TitleText:SetText(titleForBankType(activeBankType))
@@ -621,6 +647,31 @@ local function buildDepositZone(p)
     return zone
 end
 
+-- Edit-mode toggle. See bagView.lua's matching helper for the full
+-- rationale -- this is the bank-panel mirror, identical except for being
+-- locally defined so the closure stays panel-scoped.
+local function buildEditModeButton(p)
+    local btn = CreateFrame("Button", nil, p, "UIPanelIconDropdownButtonTemplate")
+    btn:SetSize(20, 20)
+    btn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -190, -28)
+    btn:SetScript("OnClick", function()
+        if AddonNS.BagViewState:IsCategoriesConfigMode() then
+            AddonNS.BagViewState:SetMode("normal")
+        else
+            AddonNS.BagViewState:SetMode("categories_config")
+        end
+    end)
+    btn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Toggle category edit mode")
+        GameTooltip:AddLine("Drag category headers to reorder them across columns.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    p.editModeButton = btn
+    return btn
+end
+
 local function buildBankPanel()
     local p = AddonNS.CreatePanel("MyBagsBankPanel")
     if p.TitleContainer and p.TitleContainer.TitleText then
@@ -646,6 +697,12 @@ end
 panel = buildBankPanel()
 pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBankItem", ITEM_SIZE)
 depositZone = buildDepositZone(panel)
+buildEditModeButton(panel)
+
+-- Background drop target. Same wiring as bagView; see that file for
+-- rationale. MyBagsScope is set per-refresh below (because bank can be
+-- in Character or Warband scope), not once at construction.
+panel:SetScript("OnReceiveDrag", AddonNS.DragAndDrop.backgroundOnReceiveDrag)
 
 -- Bump above MEDIUM (action-bar default) so action-bar button labels and
 -- keybind hint text don't render on top of the panel.
@@ -840,3 +897,8 @@ AddonNS.Events:RegisterCustomEvent(Events.COLLAPSED_CHANGED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED_TO_COLUMN, refreshIfShown)
+-- BAG_VIEW_MODE_CHANGED fires when the edit-mode toggle flips state. Bank
+-- panel needs to refresh on it because placeColumn forces categories to
+-- separate rows in config mode (categoryRequiresNewLine), and the icon
+-- tint (gold/white) is recomputed inside refresh.
+AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, refreshIfShown)
