@@ -1162,6 +1162,23 @@ local function tryInstallHooks()
     if hooksInstalled then return end
     if not BankPanel or not BankPanel.SetBankType then return end
     hooksecurefunc(BankPanel, "SetBankType", function()
+        -- BankPanelMixin:SetBankType (BankFrame.lua:774-777) ends with
+        --   if self:IsShown() then self:CloseAllBankPopups(); self:Reset() end
+        -- Reset -> RefreshBankPanel -> SetItemDisplayEnabled /
+        -- SetMoneyFrameEnabled is the propagation path that flips
+        -- AutoDepositFrame visibility and MoneyFrame's PLAYER/ACCOUNT money
+        -- type for the new scope. With BankFrame reparented to SneakyFrame,
+        -- BankPanel:IsShown() is false, so Reset is skipped and the bottom
+        -- bar stays frozen on whatever scope was last initialized (which
+        -- happens to be Account because that's the last MoneyFrame OnShow
+        -- the chrome ever saw). Manually drive the un-gated public helpers
+        -- so the chrome scope tracks our scope tabs.
+        if BankPanel.SetItemDisplayEnabled then
+            BankPanel:SetItemDisplayEnabled(true)
+        end
+        if BankPanel.SetMoneyFrameEnabled then
+            BankPanel:SetMoneyFrameEnabled(true)
+        end
         if panel:IsShown() then refresh() end
     end)
     -- Reparent BankFrame to SneakyFrame so the legacy bank window is hidden
