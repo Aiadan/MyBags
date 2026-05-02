@@ -68,11 +68,49 @@ local function resetState()
     for k in pairs(wrappersByBagSlot) do wrappersByBagSlot[k] = nil end
 end
 
+-- See bagView.lua's matching helper. Same factory, duplicated for the
+-- same reason placeColumn / paintItemButton are duplicated (Stage D
+-- extraction lift).
+local function buildIconButton(parent, atlas, texture, tint, anchorTo)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(16, 16)
+    if anchorTo then
+        b:SetPoint("RIGHT", anchorTo, "LEFT", -2, 0)
+    else
+        b:SetPoint("RIGHT", parent, "RIGHT", -2, 0)
+    end
+    b:SetFrameLevel(parent:GetFrameLevel() + 5)
+    b:Hide()
+
+    b.Icon = b:CreateTexture(nil, "ARTWORK")
+    b.Icon:SetAllPoints()
+    if atlas then b.Icon:SetAtlas(atlas) elseif texture then b.Icon:SetTexture(texture) end
+    if tint then b.Icon:SetVertexColor(tint[1], tint[2], tint[3], tint[4]) end
+
+    b.Highlight = b:CreateTexture(nil, "HIGHLIGHT")
+    b.Highlight:SetAllPoints()
+    if atlas then b.Highlight:SetAtlas(atlas) elseif texture then b.Highlight:SetTexture(texture) end
+    if tint then b.Highlight:SetVertexColor(tint[1], tint[2], tint[3], tint[4]) end
+    b.Highlight:SetAlpha(0.45)
+    b.Highlight:SetBlendMode("ADD")
+
+    return b
+end
+
+local CATEGORY_VISIBLE_TEXTURE = "Interface\\FriendsFrame\\StatusIcon-Online"
+local CATEGORY_HIDDEN_TEXTURE = "Interface\\FriendsFrame\\StatusIcon-Offline"
+
+local function getScopeVisibilityLabel(scope)
+    if scope == "bank-account" then return "Warbank" end
+    return "Bank"
+end
+
 -- Lazily creates a category-header frame at slot i in headerFrames.
 -- MyBagsScope is set per refresh in placeColumn, not here, because one panel
 -- hosts two scopes (Character / Warband) so the header pool can't be tagged
--- once at construction. ItemCategory + click/drop scripts mirror bagView's
--- ensureHeader; backdrop/hover styling lands in a later substage.
+-- once at construction. Edit/duplicate/delete + scopeVisibility (eye) buttons
+-- are wired here once per pooled header; visibility is updated per refresh
+-- in applyHeaderControlsVisibility.
 local function ensureHeader(i)
     local h = headerFrames[i]
     if not h then
@@ -98,9 +136,154 @@ local function ensureHeader(i)
         h.text:SetJustifyH("LEFT")
         h.text:SetJustifyV("MIDDLE")
         h.text:SetWordWrap(false)
+
+        -- Per-category controls. Right-to-left: delete, duplicate, edit,
+        -- scopeVisibility (the eye -- bank panel only, per user spec).
+        h.deleteButton = buildIconButton(h, "common-icon-delete", nil, nil, nil)
+        h.duplicateButton = buildIconButton(
+            h, nil,
+            "Interface\\AddOns\\MyBags\\textures\\icon-duplicate",
+            { 1, 0.85, 0.2, 1 },
+            h.deleteButton
+        )
+        h.editButton = buildIconButton(h, "GM-icon-settings", nil, { 1, 0.85, 0.2, 1 }, h.duplicateButton)
+        -- See bagView's matching block: GM-icon-settings has internal
+        -- padding so the cog needs to overflow its 16x16 hit-rect to look
+        -- the same size as the other icons.
+        h.editButton.Icon:ClearAllPoints()
+        h.editButton.Icon:SetPoint("TOPLEFT", h.editButton, "TOPLEFT", -4, 4)
+        h.editButton.Icon:SetPoint("BOTTOMRIGHT", h.editButton, "BOTTOMRIGHT", 4, -4)
+        h.editButton.Highlight:ClearAllPoints()
+        h.editButton.Highlight:SetPoint("TOPLEFT", h.editButton, "TOPLEFT", -2, 2)
+        h.editButton.Highlight:SetPoint("BOTTOMRIGHT", h.editButton, "BOTTOMRIGHT", 2, -2)
+
+        h.scopeVisibilityButton = buildIconButton(h, nil, CATEGORY_VISIBLE_TEXTURE, nil, h.editButton)
+
+        h.editButton:SetScript("OnEnter", function(self)
+            local category = self:GetParent().ItemCategory
+            if not category then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("Edit \"" .. (category:GetName() or "") .. "\" category")
+            GameTooltip:Show()
+        end)
+        h.editButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        h.editButton:SetScript("OnClick", function(self)
+            local category = self:GetParent().ItemCategory
+            if category then
+                AddonNS.CategoriesGUI:SelectCategoryById(category:GetId())
+            end
+        end)
+
+        h.duplicateButton:SetScript("OnEnter", function(self)
+            local category = self:GetParent().ItemCategory
+            if not category then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("Duplicate \"" .. (category:GetName() or "") .. "\" category")
+            GameTooltip:Show()
+        end)
+        h.duplicateButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        h.duplicateButton:SetScript("OnClick", function(self)
+            local category = self:GetParent().ItemCategory
+            if category then
+                AddonNS.CustomCategories:DuplicateCategory(category)
+            end
+        end)
+
+        h.deleteButton:SetScript("OnEnter", function(self)
+            local category = self:GetParent().ItemCategory
+            if not category then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("Delete \"" .. (category:GetName() or "") .. "\" category")
+            GameTooltip:AddLine("Hold-shift to skip confirmation prompt", 1, 0.82, 0, true)
+            GameTooltip:Show()
+        end)
+        h.deleteButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        h.deleteButton:SetScript("OnClick", function(self)
+            local category = self:GetParent().ItemCategory
+            if not category then return end
+            if IsShiftKeyDown() then
+                StaticPopupDialogs["DELETE_CATEGORY_CONFIRM"].OnAccept(nil, category)
+                return
+            end
+            local dialog = StaticPopup_Show("DELETE_CATEGORY_CONFIRM", category:GetName() or "")
+            if dialog then
+                dialog.data = category
+            end
+        end)
+
+        h.scopeVisibilityButton:SetScript("OnEnter", function(self)
+            local parent = self:GetParent()
+            local category = parent.ItemCategory
+            local scope = parent.MyBagsScope or "bank-character"
+            if not category then return end
+            local scopeLabel = getScopeVisibilityLabel(scope)
+            local visible = AddonNS.CustomCategories:IsVisibleInScope(category, scope)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            if visible then
+                GameTooltip:SetText("Visible in " .. scopeLabel)
+            else
+                GameTooltip:SetText("Hidden in " .. scopeLabel)
+            end
+            GameTooltip:AddLine(
+                "When hidden, this category is not considered for categorization or display in " .. scopeLabel .. ".",
+                1, 1, 1, true
+            )
+            GameTooltip:Show()
+        end)
+        h.scopeVisibilityButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        h.scopeVisibilityButton:SetScript("OnClick", function(self)
+            local parent = self:GetParent()
+            local category = parent.ItemCategory
+            local scope = parent.MyBagsScope or "bank-character"
+            if not category then return end
+            local visible = AddonNS.CustomCategories:IsVisibleInScope(category, scope)
+            AddonNS.CustomCategories:SetVisibleInScope(category, scope, not visible)
+        end)
+
         headerFrames[i] = h
     end
     return h
+end
+
+-- Per-refresh visibility update for the per-category icon buttons. Custom
+-- categories show edit + scopeVisibility; non-protected customs additionally
+-- show duplicate + delete (matches gui.lua:1004-1013 gating). The header
+-- text right-anchor moves to the leftmost visible button so labels can't
+-- overrun the icons. The scopeVisibility eye paints visible/hidden art per
+-- the active scope on every refresh.
+local function applyHeaderControlsVisibility(h, isCategoriesConfigMode, scope)
+    local category = h.ItemCategory
+    local customCategories = AddonNS.CustomCategories:GetCategories()
+    local isCustom = category and customCategories[category:GetId()] ~= nil
+    local canEdit = isCategoriesConfigMode and isCustom
+    local canDelete = canEdit and not category:IsProtected()
+    local canScopeVisibility = canEdit
+
+    h.editButton:SetShown(canEdit)
+    h.duplicateButton:SetShown(canDelete)
+    h.deleteButton:SetShown(canDelete)
+    h.scopeVisibilityButton:SetShown(canScopeVisibility)
+
+    if canScopeVisibility then
+        local visible = AddonNS.CustomCategories:IsVisibleInScope(category, scope)
+        local tex = visible and CATEGORY_VISIBLE_TEXTURE or CATEGORY_HIDDEN_TEXTURE
+        h.scopeVisibilityButton.Icon:SetTexture(tex)
+        h.scopeVisibilityButton.Highlight:SetTexture(tex)
+    end
+
+    h.text:ClearAllPoints()
+    h.text:SetPoint("TOPLEFT", h, "TOPLEFT", 0, 0)
+    h.text:SetPoint("BOTTOM", h, "BOTTOM", 0, 0)
+    local leftmost
+    if h.scopeVisibilityButton:IsShown() then leftmost = h.scopeVisibilityButton
+    elseif h.editButton:IsShown() then leftmost = h.editButton
+    elseif h.duplicateButton:IsShown() then leftmost = h.duplicateButton
+    elseif h.deleteButton:IsShown() then leftmost = h.deleteButton end
+    if leftmost then
+        h.text:SetPoint("RIGHT", leftmost, "LEFT", -4, 0)
+    else
+        h.text:SetPoint("RIGHT", h, "RIGHT", 0, 0)
+    end
 end
 
 local function hideAllHeaders()
@@ -290,6 +473,7 @@ local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode, s
         )
         h:SetWidth(itemSize * AddonNS.Const.ITEMS_PER_ROW)
         h.text:SetText(categoryObj.category:GetDisplayName(categoryItemsCount))
+        applyHeaderControlsVisibility(h, isCategoriesConfigMode, scopeLabel)
     end
 
     for i, categoryObj in ipairs(categoryObjs) do
@@ -732,7 +916,7 @@ end
 local function buildEditModeButton(p)
     local btn = CreateFrame("Button", nil, p, "UIPanelIconDropdownButtonTemplate")
     btn:SetSize(20, 20)
-    btn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -190, -28)
+    btn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -12, -28)
     btn:SetScript("OnClick", function()
         if AddonNS.BagViewState:IsCategoriesConfigMode() then
             AddonNS.BagViewState:SetMode("normal")
@@ -952,6 +1136,12 @@ eventFrame:SetScript("OnEvent", function(_, event)
         refresh()
     elseif event == "BANKFRAME_CLOSED" then
         panel:Hide()
+        -- Auto-exit edit mode once *both* panels are hidden. bagView's
+        -- hide() does the symmetric check from the bag-close path.
+        if AddonNS.BagViewState:IsCategoriesConfigMode()
+            and not (AddonNS.BagPanel and AddonNS.BagPanel:IsShown()) then
+            AddonNS.BagViewState:SetMode("normal")
+        end
     elseif panel:IsShown() then
         refresh()
     end
