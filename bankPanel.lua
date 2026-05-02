@@ -1266,7 +1266,7 @@ eventFrame:RegisterEvent("INVENTORY_SEARCH_UPDATE")
 -- BAG_UPDATE_DELAYED eventually fires. Mirrors Blizzard's own
 -- ContainerFrame.lua:551 handler which calls UpdateLockedItem on this event.
 eventFrame:RegisterEvent("ITEM_LOCK_CHANGED")
-eventFrame:SetScript("OnEvent", function(_, event)
+eventFrame:SetScript("OnEvent", function(_, event, bagID)
     if event == "BANKFRAME_OPENED" then
         tryInstallHooks()
         panel:Show()
@@ -1278,8 +1278,22 @@ eventFrame:SetScript("OnEvent", function(_, event)
         -- OnHide hook does the symmetric check from the bag-close path.
         local bagShown = AddonNS.BagPanel and AddonNS.BagPanel:IsShown()
         AddonNS.BagViewState:ExitConfigModeIfOtherPanelHidden(bagShown)
-    elseif panel:IsShown() then
-        refresh()
+    else
+        -- main.lua's AddonNS.Events:BAG_UPDATE invalidates the per-slot
+        -- info cache, but it filters out bagID > Enum.BagIndex.ReagentBag
+        -- -- which is exactly the bank-tab range. Legacy bankView used to
+        -- pick up that gap; with it deleted, the cache stays stale across
+        -- bank withdrawals/deposits, so refresh() reads the OLD item info
+        -- and the panel shows orphan empty slots and wrong-sort positions.
+        -- Invalidate before refresh so acquireAndCategorize re-fetches.
+        if event == "BAG_UPDATE" or event == "BAG_UPDATE_DELAYED" then
+            if bagID then
+                AddonNS.ContainerItemInfoCache:InvalidateBag(bagID)
+            else
+                AddonNS.ContainerItemInfoCache:InvalidateAll()
+            end
+        end
+        if panel:IsShown() then refresh() end
     end
 end)
 
