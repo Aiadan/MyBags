@@ -459,7 +459,7 @@ local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode, s
         rowWithNewCategory = false
     end
 
-    local function placeHeader(categoryObj, categoryItemsCount)
+    local function placeHeader(categoryObj, categoryItemsCount, xSlotOffset, widthSlots)
         activeHeaderCount = activeHeaderCount + 1
         local h = ensureHeader(activeHeaderCount)
         h.ItemCategory = categoryObj.category
@@ -468,10 +468,10 @@ local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode, s
         h:ClearAllPoints()
         h:SetPoint(
             "TOPLEFT", panel, "TOPLEFT",
-            columnStartX,
+            columnStartX + xSlotOffset * itemSize,
             -(PANEL_TOP_BELOW_CHROME + currentRowY - AddonNS.Const.CATEGORY_HEIGHT)
         )
-        h:SetWidth(itemSize * AddonNS.Const.ITEMS_PER_ROW)
+        h:SetWidth(itemSize * widthSlots)
         h.text:SetText(categoryObj.category:GetDisplayName(categoryItemsCount))
         applyHeaderControlsVisibility(h, isCategoriesConfigMode, scopeLabel)
     end
@@ -484,6 +484,7 @@ local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode, s
         local categoryRequiresNewLine = isCategoriesConfigMode
             or isHeaderOnly
             or categoryObj.category.separateLine
+        local categoryRequiresFullRowWidth = isCategoriesConfigMode or isHeaderOnly
         local requiredNewLine = categoryRequiresNewLine
             or #currentRow == 0
             or (rowWithNewCategory and #currentRow + categoryItemsCount > AddonNS.Const.ITEMS_PER_ROW)
@@ -491,14 +492,37 @@ local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode, s
 
         if i == 1 then
             currentRowY = currentRowY + AddonNS.Const.CATEGORY_HEIGHT
-            placeHeader(categoryObj, categoryItemsCount)
         elseif requiredNewLine then
             if #currentRow > 0 then
                 flushRow()
             end
             currentRowY = currentRowY + AddonNS.Const.CATEGORY_HEIGHT + AddonNS.Const.COLUMN_SPACING
-            placeHeader(categoryObj, categoryItemsCount)
         end
+
+        -- See bagView.lua's matching block for the width policy rationale --
+        -- this is the bank-panel mirror, scope-aware via scopeLabel.
+        local nextCategoryObj = categoryObjs[i + 1]
+        local nextForcesNewLine = true
+        if nextCategoryObj then
+            local nextItemsCount = nextCategoryObj.itemsCount or #(nextCategoryObj.items or {})
+            local nextIsCollapsed = isCollapsed(nextCategoryObj.category, scopeLabel)
+            local nextIsHeaderOnly = nextIsCollapsed or nextItemsCount == 0
+            nextForcesNewLine = isCategoriesConfigMode
+                or nextIsHeaderOnly
+                or nextCategoryObj.category.separateLine
+                or (#currentRow + categoryItemsCount + nextItemsCount > AddonNS.Const.ITEMS_PER_ROW)
+        end
+
+        local widthSlots
+        if categoryRequiresFullRowWidth then
+            widthSlots = AddonNS.Const.ITEMS_PER_ROW
+        elseif nextForcesNewLine then
+            widthSlots = AddonNS.Const.ITEMS_PER_ROW - #currentRow
+        else
+            widthSlots = categoryItemsCount
+        end
+        widthSlots = math.min(AddonNS.Const.ITEMS_PER_ROW, widthSlots)
+        placeHeader(categoryObj, categoryItemsCount, #currentRow, widthSlots)
 
         rowWithNewCategory = true
 

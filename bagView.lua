@@ -368,7 +368,7 @@ local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode)
         rowWithNewCategory = false
     end
 
-    local function placeHeader(categoryObj, categoryItemsCount)
+    local function placeHeader(categoryObj, categoryItemsCount, xSlotOffset, widthSlots)
         activeHeaderCount = activeHeaderCount + 1
         local h = ensureHeader(activeHeaderCount)
         h.ItemCategory = categoryObj.category
@@ -376,10 +376,10 @@ local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode)
         h:ClearAllPoints()
         h:SetPoint(
             "TOPLEFT", panel, "TOPLEFT",
-            columnStartX,
+            columnStartX + xSlotOffset * itemSize,
             -(PANEL_TOP_BELOW_CHROME + currentRowY - AddonNS.Const.CATEGORY_HEIGHT)
         )
-        h:SetWidth(itemSize * AddonNS.Const.ITEMS_PER_ROW)
+        h:SetWidth(itemSize * widthSlots)
         h.text:SetText(categoryObj.category:GetDisplayName(categoryItemsCount))
         applyHeaderControlsVisibility(h, isCategoriesConfigMode)
     end
@@ -392,6 +392,7 @@ local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode)
         local categoryRequiresNewLine = isCategoriesConfigMode
             or isHeaderOnly
             or categoryObj.category.separateLine
+        local categoryRequiresFullRowWidth = isCategoriesConfigMode or isHeaderOnly
         local requiredNewLine = categoryRequiresNewLine
             or #currentRow == 0
             or (rowWithNewCategory and #currentRow + categoryItemsCount > AddonNS.Const.ITEMS_PER_ROW)
@@ -399,14 +400,40 @@ local function placeColumn(categoryObjs, columnStartX, isCategoriesConfigMode)
 
         if i == 1 then
             currentRowY = currentRowY + AddonNS.Const.CATEGORY_HEIGHT
-            placeHeader(categoryObj, categoryItemsCount)
         elseif requiredNewLine then
             if #currentRow > 0 then
                 flushRow()
             end
             currentRowY = currentRowY + AddonNS.Const.CATEGORY_HEIGHT + AddonNS.Const.COLUMN_SPACING
-            placeHeader(categoryObj, categoryItemsCount)
         end
+
+        -- Header width policy (mirrors main.lua:678-693): full row in config
+        -- mode or for header-only entries; otherwise the items count, expanded
+        -- to the row's right boundary when this category is effectively the
+        -- last one on its row (no next, next overflows, next forces a new
+        -- line, or next is header-only / separateLine).
+        local nextCategoryObj = categoryObjs[i + 1]
+        local nextForcesNewLine = true
+        if nextCategoryObj then
+            local nextItemsCount = nextCategoryObj.itemsCount or #(nextCategoryObj.items or {})
+            local nextIsCollapsed = isCollapsed(nextCategoryObj.category, "bag")
+            local nextIsHeaderOnly = nextIsCollapsed or nextItemsCount == 0
+            nextForcesNewLine = isCategoriesConfigMode
+                or nextIsHeaderOnly
+                or nextCategoryObj.category.separateLine
+                or (#currentRow + categoryItemsCount + nextItemsCount > AddonNS.Const.ITEMS_PER_ROW)
+        end
+
+        local widthSlots
+        if categoryRequiresFullRowWidth then
+            widthSlots = AddonNS.Const.ITEMS_PER_ROW
+        elseif nextForcesNewLine then
+            widthSlots = AddonNS.Const.ITEMS_PER_ROW - #currentRow
+        else
+            widthSlots = categoryItemsCount
+        end
+        widthSlots = math.min(AddonNS.Const.ITEMS_PER_ROW, widthSlots)
+        placeHeader(categoryObj, categoryItemsCount, #currentRow, widthSlots)
 
         rowWithNewCategory = true
 
