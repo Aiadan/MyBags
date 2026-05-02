@@ -960,7 +960,12 @@ local function buildEditModeButton(p)
     local btn = CreateFrame("Button", nil, p, "UIPanelIconDropdownButtonTemplate")
     btn:SetSize(20, 20)
     btn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -12, -28)
-    btn:SetScript("OnClick", function()
+    btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    btn:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then
+            AddonNS.CategoriesGUI:ToggleSettingsPopover(self)
+            return
+        end
         if AddonNS.BagViewState:IsCategoriesConfigMode() then
             AddonNS.BagViewState:SetMode("normal")
         else
@@ -969,7 +974,7 @@ local function buildEditModeButton(p)
     end)
     btn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Toggle category edit mode")
+        GameTooltip:SetText("Left-click: Toggle category edit mode\nRight-click: Settings")
         GameTooltip:AddLine("Drag category headers to reorder them across columns.", 1, 1, 1, true)
         GameTooltip:Show()
     end)

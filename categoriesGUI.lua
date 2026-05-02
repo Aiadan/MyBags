@@ -462,7 +462,7 @@ function AddonNS.createGUI()
         return popover
     end
 
-    local function toggleSettingsPopover()
+    local function toggleSettingsPopover(anchorButton)
         if not settingsPopover then
             settingsPopover = createSettingsPopover()
         end
@@ -471,7 +471,7 @@ function AddonNS.createGUI()
             return
         end
         settingsPopover:ClearAllPoints()
-        settingsPopover:SetPoint("TOPRIGHT", settingsButton, "BOTTOMRIGHT", 0, -4)
+        settingsPopover:SetPoint("TOPRIGHT", anchorButton or settingsButton, "BOTTOMRIGHT", 0, -4)
         settingsPopover:Show()
     end
 
@@ -1616,6 +1616,10 @@ function AddonNS.createGUI()
 
     function AddonNS.CategoriesGUI:GetSelectedCategoryId()
         return getSelectedCategoryId()
+    end
+
+    function AddonNS.CategoriesGUI:ToggleSettingsPopover(anchorButton)
+        toggleSettingsPopover(anchorButton)
     end
 
     function AddonNS.CategoriesGUI:ToggleExportFrame()

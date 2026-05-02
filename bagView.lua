@@ -696,17 +696,22 @@ end
 
 -- Edit-mode toggle button (the "gear" affordance). Same UIPanelIconDropdownButtonTemplate
 -- the legacy uses in categoriesGUI.lua:313 -- exposes a .Icon child we can
--- tint to indicate active vs inactive state. OnClick flips BagViewState mode;
--- BAG_VIEW_MODE_CHANGED fires from there and triggers refresh, which paints
--- the icon and (in placeColumn) re-laysout categories one-per-row in config
--- mode. Right-click settings popover is intentionally not wired -- legacy's
--- popover lives entirely in categoriesGUI.lua's closure and isn't accessible
--- from here. Per-category edit/delete buttons are a separate substage.
+-- tint to indicate active vs inactive state. Left-click flips BagViewState
+-- mode; right-click opens the global default-sort-order popover via
+-- CategoriesGUI:ToggleSettingsPopover, mirroring the legacy cog's
+-- left/right split. BAG_VIEW_MODE_CHANGED fires from SetMode and triggers
+-- refresh, which paints the icon and (in placeColumn) re-laysout categories
+-- one-per-row in config mode.
 local function buildEditModeButton(p)
     local btn = CreateFrame("Button", nil, p, "UIPanelIconDropdownButtonTemplate")
     btn:SetSize(20, 20)
     btn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -12, -28)
-    btn:SetScript("OnClick", function()
+    btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    btn:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then
+            AddonNS.CategoriesGUI:ToggleSettingsPopover(self)
+            return
+        end
         if AddonNS.BagViewState:IsCategoriesConfigMode() then
             AddonNS.BagViewState:SetMode("normal")
         else
@@ -715,7 +720,7 @@ local function buildEditModeButton(p)
     end)
     btn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Toggle category edit mode")
+        GameTooltip:SetText("Left-click: Toggle category edit mode\nRight-click: Settings")
         GameTooltip:AddLine("Drag category headers to reorder them across columns.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
