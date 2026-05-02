@@ -557,6 +557,17 @@ local function refresh()
         end
     end
 
+    -- Show-hidden checkbox: visible only in edit mode; checked state mirrors
+    -- BagViewState so a toggle from the bag panel reflects here too.
+    if panel.showHiddenCheckbox then
+        if AddonNS.BagViewState:IsCategoriesConfigMode() then
+            panel.showHiddenCheckbox:SetChecked(AddonNS.BagViewState:ShouldShowScopeDisabledInConfigMode())
+            panel.showHiddenCheckbox:Show()
+        else
+            panel.showHiddenCheckbox:Hide()
+        end
+    end
+
     if panel.TitleContainer and panel.TitleContainer.TitleText then
         panel.TitleContainer.TitleText:SetText(titleForBankType(activeBankType))
     end
@@ -910,6 +921,38 @@ local function buildConfigControls(p)
     return controls
 end
 
+-- See bagView.lua's matching helper for the full rationale; this is the
+-- bank-panel mirror. Anchored just left of the bank search box.
+local function buildShowHiddenCheckbox(p)
+    local cb = CreateFrame("CheckButton", nil, p, "ChatConfigCheckButtonTemplate")
+    cb:SetSize(30, 30)
+    cb:SetHitRectInsets(7, 7, 7, 7)
+    -- Search box anchors at panel_right - 186 but its rounded chrome paints
+    -- a few pixels past that anchor; bank panel also paints the search box
+    -- on a higher frame level than the checkbox, so anchoring the frame
+    -- right at exactly -186 lets the search-box art overlap the checkbox.
+    -- Push left by ~10px so there's a clear visual gap matching the
+    -- search-box <-> edit-button gap on the right side of the row.
+    cb:SetPoint("TOPRIGHT", p, "TOPRIGHT", -196, -24)
+    if cb.Text then cb.Text:SetText(""); cb.Text:Hide() end
+    cb:SetScript("OnClick", function(self)
+        AddonNS.BagViewState:SetShowScopeDisabledInConfigMode(self:GetChecked() == true)
+    end)
+    cb:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Show hidden categories")
+        GameTooltip:AddLine(
+            "Display categories hidden in this scope so you can un-hide them.",
+            1, 1, 1, true
+        )
+        GameTooltip:Show()
+    end)
+    cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    cb:Hide()
+    p.showHiddenCheckbox = cb
+    return cb
+end
+
 -- Edit-mode toggle. See bagView.lua's matching helper for the full
 -- rationale -- this is the bank-panel mirror, identical except for being
 -- locally defined so the closure stays panel-scoped.
@@ -962,6 +1005,7 @@ pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBankItem", ITEM_SIZE)
 depositZone = buildDepositZone(panel)
 buildEditModeButton(panel)
 configControls = buildConfigControls(panel)
+buildShowHiddenCheckbox(panel)
 
 -- Background drop target. Same wiring as bagView; see that file for
 -- rationale. MyBagsScope is set per-refresh below (because bank can be
@@ -1172,3 +1216,4 @@ AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED_TO_COLUMN, refreshIfSho
 -- separate rows in config mode (categoryRequiresNewLine), and the icon
 -- tint (gold/white) is recomputed inside refresh.
 AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.SCOPE_DISABLED_CONFIG_VISIBILITY_CHANGED, refreshIfShown)
