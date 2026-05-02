@@ -1111,6 +1111,27 @@ panel:Hide()
 
 AddonNS.NewBankPanel = panel
 
+-- UISpecialFrames is WoW's "close on Esc" registry, looked up by frame name.
+-- With the legacy BankFrame reparented to SneakyFrame (HideBlizzardBank below
+-- in tryInstallHooks), Blizzard's own BankFrame entry no longer fires on Esc,
+-- so without this our panel would have no Esc handling at all.
+table.insert(UISpecialFrames, "MyBagsBankPanel")
+
+-- Esc-close (UISpecialFrames -> panel:Hide() bypassing the X handler) and
+-- walk-away-from-NPC both surface as panel:Hide(); only the X click already
+-- calls C_Bank.CloseBankFrame on its own. Centralize the server-side close
+-- here so every hide path closes the bank session, mirroring Blizzard's own
+-- BankFrameMixin:OnHide which also calls CloseBankFrame unconditionally.
+-- ExitConfigModeIfOtherPanelHidden lives here for the same reason it does on
+-- the bag panel: a UISpecialFrames close path bypasses BANKFRAME_CLOSED.
+panel:HookScript("OnHide", function()
+    if C_Bank and C_Bank.CloseBankFrame then
+        C_Bank.CloseBankFrame()
+    end
+    local bagShown = AddonNS.BagPanel and AddonNS.BagPanel:IsShown()
+    AddonNS.BagViewState:ExitConfigModeIfOtherPanelHidden(bagShown)
+end)
+
 -- Reparent BankItemSearchBox onto our panel. Unlike BagItemSearchBox (which
 -- ContainerFrameMixin:UpdateSearchBox constantly re-parents and we have to
 -- defend on container hooks), BankItemSearchBox is a static parentKey child
@@ -1137,6 +1158,17 @@ local function tryInstallHooks()
     hooksecurefunc(BankPanel, "SetBankType", function()
         if panel:IsShown() then refresh() end
     end)
+    -- Reparent BankFrame to SneakyFrame so the legacy bank window is hidden
+    -- without firing BankFrameMixin:OnHide (which would call CloseBankFrame
+    -- and sever the server-side session). Done here rather than at addon
+    -- load because Blizzard_BankFrame is on-demand -- BankFrame may not
+    -- exist until the player first interacts with a bank NPC. The reparent
+    -- also nils OnShow / OnHide / OnEvent on BankFrame; reparented children
+    -- (AutoDepositFrame / MoneyFrame / SearchBox) live on `panel` already
+    -- and are unaffected.
+    if AddonNS.HideBlizzardBank then
+        AddonNS.HideBlizzardBank()
+    end
     hooksInstalled = true
 end
 
@@ -1273,11 +1305,10 @@ eventFrame:SetScript("OnEvent", function(_, event, bagID)
         reparentSearchBoxToPanel()
         refresh()
     elseif event == "BANKFRAME_CLOSED" then
+        -- panel:Hide() triggers the OnHide hook above which handles both
+        -- C_Bank.CloseBankFrame and the edit-mode exit -- nothing else to
+        -- do here.
         panel:Hide()
-        -- Auto-exit edit mode once *both* panels are hidden. bagView's
-        -- OnHide hook does the symmetric check from the bag-close path.
-        local bagShown = AddonNS.BagPanel and AddonNS.BagPanel:IsShown()
-        AddonNS.BagViewState:ExitConfigModeIfOtherPanelHidden(bagShown)
     else
         -- main.lua's AddonNS.Events:BAG_UPDATE invalidates the per-slot
         -- info cache, but it filters out bagID > Enum.BagIndex.ReagentBag
