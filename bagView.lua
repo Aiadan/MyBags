@@ -26,6 +26,38 @@ local activeHeaderCount = 0
 local searchAnchorLocked = false
 local withdrawZone
 
+local function getBagCapacityState()
+    local freeItemSlots = 0
+    local totalItemSlots = 0
+    for bagID = Enum.BagIndex.Backpack, Constants.InventoryConstants.NumBagSlots do
+        local slotsInBag = C_Container.GetContainerNumFreeSlots(bagID)
+        local slotsTotal = C_Container.GetContainerNumSlots(bagID)
+        freeItemSlots = freeItemSlots + slotsInBag
+        totalItemSlots = totalItemSlots + slotsTotal
+    end
+    local freeReagentSlots = C_Container.GetContainerNumFreeSlots(Enum.BagIndex.ReagentBag)
+    local totalReagentSlots = C_Container.GetContainerNumSlots(Enum.BagIndex.ReagentBag)
+    local takenItemSlots = totalItemSlots - freeItemSlots
+    local takenReagentSlots = totalReagentSlots - freeReagentSlots
+
+    return {
+        items = {
+            taken = takenItemSlots,
+            free = freeItemSlots,
+            total = totalItemSlots,
+        },
+        reagents = {
+            taken = takenReagentSlots,
+            free = freeReagentSlots,
+            total = totalReagentSlots,
+        },
+    }
+end
+
+-- Transitional export consumed by the legacy gui.lua free-slot count overlay.
+-- Drop this line when gui.lua is removed in Stage D step 6.
+AddonNS.GetBagCapacityState = getBagCapacityState
+
 -- Replicates the per-button half of ContainerFrameMixin:UpdateItems
 -- (Blizzard ContainerFrame.lua:1030-1078) so icons / quality borders /
 -- counts / quest markers / cooldowns paint correctly on our pool's buttons.
@@ -602,11 +634,8 @@ local function refresh()
     end
 
     if panel.FreeSlots then
-        local free = 0
-        for bagID = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
-            free = free + (C_Container.GetContainerNumFreeSlots(bagID) or 0)
-        end
-        panel.FreeSlots:SetText(free .. " free")
+        local capacity = getBagCapacityState()
+        panel.FreeSlots:SetText(capacity.items.free .. " free || " .. capacity.reagents.free .. " reagent")
     end
 
     refreshing = false

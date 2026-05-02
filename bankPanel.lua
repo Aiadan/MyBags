@@ -55,6 +55,28 @@ end
 
 local isCollapsed = AddonNS.Collapsed.isCollapsed
 
+local function getBankCapacityState(bankTabIds)
+    local totalSlots = 0
+    local takenSlots = 0
+    for index = 1, #(bankTabIds or {}) do
+        local tabID = bankTabIds[index]
+        local slotCount = C_Container.GetContainerNumSlots(tabID)
+        totalSlots = totalSlots + slotCount
+        for slotID = 1, slotCount do
+            local info = C_Container.GetContainerItemInfo(tabID, slotID)
+            if info then
+                takenSlots = takenSlots + 1
+            end
+        end
+    end
+
+    return {
+        taken = takenSlots,
+        free = totalSlots - takenSlots,
+        total = totalSlots,
+    }
+end
+
 local panel
 local pool
 local configControls
@@ -665,7 +687,7 @@ local function refresh()
     -- HasMaxBankTabs is the explicit "no more tabs to buy" check. We require
     -- both to gate the +.
     local tabIds = getPurchasedTabIds(activeBankType)
-    local capacityState = AddonNS.GetBankCapacityState(tabIds)
+    local capacityState = getBankCapacityState(tabIds)
     if panel.capacityOverlay and panel.capacityOverlay.label then
         panel.capacityOverlay.label:SetText(string.format("%d/%d", capacityState.taken, capacityState.total))
     end

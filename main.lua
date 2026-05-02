@@ -267,59 +267,6 @@ local function isBagFrameAnchorLockSearchBox(searchBox)
     return searchBox == BagItemSearchBox or searchBox == BankItemSearchBox or searchBox.anchorBag == container
 end
 
-local function getBagCapacityState()
-    local freeItemSlots = 0
-    local totalItemSlots = 0
-    for bagID = Enum.BagIndex.Backpack, Constants.InventoryConstants.NumBagSlots do
-        local slotsInBag = C_Container.GetContainerNumFreeSlots(bagID)
-        local slotsTotal = C_Container.GetContainerNumSlots(bagID)
-        freeItemSlots = freeItemSlots + slotsInBag
-        totalItemSlots = totalItemSlots + slotsTotal
-    end
-    local freeReagentSlots = C_Container.GetContainerNumFreeSlots(Enum.BagIndex.ReagentBag)
-    local totalReagentSlots = C_Container.GetContainerNumSlots(Enum.BagIndex.ReagentBag)
-    local takenItemSlots = totalItemSlots - freeItemSlots
-    local takenReagentSlots = totalReagentSlots - freeReagentSlots
-
-    return {
-        items = {
-            taken = takenItemSlots,
-            free = freeItemSlots,
-            total = totalItemSlots,
-        },
-        reagents = {
-            taken = takenReagentSlots,
-            free = freeReagentSlots,
-            total = totalReagentSlots,
-        },
-    }
-end
-
-local function getBankCapacityState(bankTabIds)
-    local totalSlots = 0
-    local takenSlots = 0
-    for index = 1, #(bankTabIds or {}) do
-        local tabID = bankTabIds[index]
-        local slotCount = C_Container.GetContainerNumSlots(tabID)
-        totalSlots = totalSlots + slotCount
-        for slotID = 1, slotCount do
-            local info = C_Container.GetContainerItemInfo(tabID, slotID)
-            if info then
-                takenSlots = takenSlots + 1
-            end
-        end
-    end
-
-    return {
-        taken = takenSlots,
-        free = totalSlots - takenSlots,
-        total = totalSlots,
-    }
-end
-
-AddonNS.GetBagCapacityState = getBagCapacityState
-AddonNS.GetBankCapacityState = getBankCapacityState
-
 function AddonNS.Events:BAG_UPDATE(event, bagID)
     if bagID and bagID > Enum.BagIndex.ReagentBag then
         return
