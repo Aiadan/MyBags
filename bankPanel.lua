@@ -17,6 +17,7 @@ local isCollapsed = AddonNS.Collapsed.isCollapsed
 
 local panel
 local pool
+local configControls
 
 -- Persistent state across refreshes. Cleared at the start of each refresh.
 -- arrangedItems is the categorize-time accumulator passed to
@@ -425,6 +426,37 @@ local function refresh()
         rightmostColumnBottomY = columnBottom
     end
 
+    -- Configure-mode controls (Add/Export/Import). Stacked under the rightmost
+    -- column when config mode is active; advance rightmostColumnBottomY so the
+    -- deposit zone (next block) anchors below them rather than overlapping.
+    if isCategoriesConfigMode then
+        local effectiveColIndex = math.max(#categoryAssignments - 1, 0)
+        local controlX = PANEL_PAD_X + effectiveColIndex * columnSize
+        local controlHeight = AddonNS.Const.CATEGORY_HEIGHT
+        local controlSpacing = AddonNS.Const.COLUMN_SPACING
+        local startY = rightmostColumnBottomY + (rightmostColumnBottomY > 0 and controlSpacing or 0)
+        local order = { configControls.add, configControls.export, configControls.import }
+        for i, b in ipairs(order) do
+            b:ClearAllPoints()
+            b:SetPoint(
+                "TOPLEFT", panel, "TOPLEFT",
+                controlX,
+                -(PANEL_TOP_BELOW_CHROME + startY + (i - 1) * (controlHeight + controlSpacing))
+            )
+            b:SetWidth(itemSize * AddonNS.Const.ITEMS_PER_ROW)
+            b:Show()
+        end
+        local controlsBottom = startY + (controlHeight + controlSpacing) * 2 + controlHeight
+        rightmostColumnBottomY = controlsBottom
+        if controlsBottom > maxColumnBottomY then
+            maxColumnBottomY = controlsBottom
+        end
+    else
+        configControls.add:Hide()
+        configControls.export:Hide()
+        configControls.import:Hide()
+    end
+
     -- Deposit zone visibility: gated on the active scope having any free
     -- slot. Anchored to the rightmost column's bottom so it falls naturally
     -- below the last category there. If categoryAssignments is empty (fresh
@@ -647,6 +679,53 @@ local function buildDepositZone(p)
     return zone
 end
 
+-- Configure-mode controls. Mirror of bagView's helper -- duplicated for
+-- the same reason placeColumn / paintItemButton are duplicated (Stage D
+-- extraction lift). Shows + Add / Export / Import buttons stacked below
+-- the rightmost column when config mode is active.
+local function ensureConfigControl(p, label, onClick)
+    local b = CreateFrame("Button", nil, p, "BackdropTemplate")
+    b:SetHeight(AddonNS.Const.CATEGORY_HEIGHT)
+    b:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    b:SetBackdropColor(0, 0, 0, 0.45)
+    b:SetBackdropBorderColor(0.45, 0.45, 0.55, 1)
+    b:RegisterForClicks("LeftButtonUp")
+    b:SetScript("OnClick", onClick)
+
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.10)
+
+    local fs = b:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    fs:SetAllPoints()
+    fs:SetJustifyH("CENTER")
+    fs:SetJustifyV("MIDDLE")
+    fs:SetText(label)
+    b.text = fs
+    b:Hide()
+    return b
+end
+
+local function buildConfigControls(p)
+    local controls = {}
+    controls.add = ensureConfigControl(p, "+ Add Category", function()
+        StaticPopup_Show("CREATE_CATEGORY_CONFIRM")
+    end)
+    controls.export = ensureConfigControl(p, "Export Categories", function()
+        AddonNS.CategoriesGUI:ToggleExportFrame()
+    end)
+    controls.import = ensureConfigControl(p, "Import Categories", function()
+        AddonNS.CategoriesGUI:ToggleImportFrame()
+    end)
+    p.configControls = controls
+    return controls
+end
+
 -- Edit-mode toggle. See bagView.lua's matching helper for the full
 -- rationale -- this is the bank-panel mirror, identical except for being
 -- locally defined so the closure stays panel-scoped.
@@ -698,6 +777,7 @@ panel = buildBankPanel()
 pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBankItem", ITEM_SIZE)
 depositZone = buildDepositZone(panel)
 buildEditModeButton(panel)
+configControls = buildConfigControls(panel)
 
 -- Background drop target. Same wiring as bagView; see that file for
 -- rationale. MyBagsScope is set per-refresh below (because bank can be

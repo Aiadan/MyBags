@@ -16,6 +16,7 @@ local isCollapsed = AddonNS.Collapsed.isCollapsed
 local panel
 local pool
 local applyBagBarLayout
+local configControls
 
 -- Persistent state across refreshes. Cleared at the start of each refresh.
 local arrangedItems = {}
@@ -335,6 +336,37 @@ local function refresh()
         rightmostColumnBottomY = columnBottom
     end
 
+    -- Configure-mode controls (Add/Export/Import). Stacked under the rightmost
+    -- column when config mode is active; advance rightmostColumnBottomY so the
+    -- withdraw zone (next block) anchors below them rather than overlapping.
+    if isCategoriesConfigMode then
+        local effectiveColIndex = math.max(#categoryAssignments - 1, 0)
+        local controlX = PANEL_PAD_X + effectiveColIndex * columnSize
+        local controlHeight = AddonNS.Const.CATEGORY_HEIGHT
+        local controlSpacing = AddonNS.Const.COLUMN_SPACING
+        local startY = rightmostColumnBottomY + (rightmostColumnBottomY > 0 and controlSpacing or 0)
+        local order = { configControls.add, configControls.export, configControls.import }
+        for i, b in ipairs(order) do
+            b:ClearAllPoints()
+            b:SetPoint(
+                "TOPLEFT", panel, "TOPLEFT",
+                controlX,
+                -(PANEL_TOP_BELOW_CHROME + startY + (i - 1) * (controlHeight + controlSpacing))
+            )
+            b:SetWidth(itemSize * AddonNS.Const.ITEMS_PER_ROW)
+            b:Show()
+        end
+        local controlsBottom = startY + (controlHeight + controlSpacing) * 2 + controlHeight
+        rightmostColumnBottomY = controlsBottom
+        if controlsBottom > maxColumnBottomY then
+            maxColumnBottomY = controlsBottom
+        end
+    else
+        configControls.add:Hide()
+        configControls.export:Hide()
+        configControls.import:Hide()
+    end
+
     -- Withdraw zone: gated on the addon-owned bank panel being visible AND
     -- the player having at least one free bag slot. Hidden whenever the bank
     -- isn't open so it doesn't permanently occupy bag-panel real estate.
@@ -472,6 +504,56 @@ local function buildWithdrawZone(p)
     return zone
 end
 
+-- Configure-mode-only controls: + Add Category / Export Categories / Import
+-- Categories. Three full-width buttons stacked at the bottom of the rightmost
+-- column, mirroring the legacy layout in main.lua:741-775 (which injects them
+-- as fake categoryPositions entries). We don't go through that machinery, so
+-- we build dedicated frames here and position them in refresh() once the
+-- column layout has settled. Click handlers reuse the existing dialogs and
+-- toggle methods on AddonNS.CategoriesGUI -- no logic is reimplemented.
+local function ensureConfigControl(p, label, onClick)
+    local b = CreateFrame("Button", nil, p, "BackdropTemplate")
+    b:SetHeight(AddonNS.Const.CATEGORY_HEIGHT)
+    b:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    b:SetBackdropColor(0, 0, 0, 0.45)
+    b:SetBackdropBorderColor(0.45, 0.45, 0.55, 1)
+    b:RegisterForClicks("LeftButtonUp")
+    b:SetScript("OnClick", onClick)
+
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.10)
+
+    local fs = b:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    fs:SetAllPoints()
+    fs:SetJustifyH("CENTER")
+    fs:SetJustifyV("MIDDLE")
+    fs:SetText(label)
+    b.text = fs
+    b:Hide()
+    return b
+end
+
+local function buildConfigControls(p)
+    local controls = {}
+    controls.add = ensureConfigControl(p, "+ Add Category", function()
+        StaticPopup_Show("CREATE_CATEGORY_CONFIRM")
+    end)
+    controls.export = ensureConfigControl(p, "Export Categories", function()
+        AddonNS.CategoriesGUI:ToggleExportFrame()
+    end)
+    controls.import = ensureConfigControl(p, "Import Categories", function()
+        AddonNS.CategoriesGUI:ToggleImportFrame()
+    end)
+    p.configControls = controls
+    return controls
+end
+
 -- Edit-mode toggle button (the "gear" affordance). Same UIPanelIconDropdownButtonTemplate
 -- the legacy uses in categoriesGUI.lua:313 -- exposes a .Icon child we can
 -- tint to indicate active vs inactive state. OnClick flips BagViewState mode;
@@ -544,6 +626,7 @@ panel = buildBagPanel()
 pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBagItem", ITEM_SIZE)
 withdrawZone = buildWithdrawZone(panel)
 buildEditModeButton(panel)
+configControls = buildConfigControls(panel)
 
 -- Background drop target. backgroundOnReceiveDrag dispatches based on
 -- cursor contents: item drops always work (assigns to the column-tail
