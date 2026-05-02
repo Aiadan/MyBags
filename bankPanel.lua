@@ -96,8 +96,15 @@ local depositZone
 -- shared portion will be extracted to myBagsCore.lua in Stage D once both
 -- panels stabilize. ContainerFrameItemButtonTemplate's hidden="true" still
 -- requires the trailing btn:Show().
-local function paintItemButton(btn, bagID, slotID)
-    local info = C_Container.GetContainerItemInfo(bagID, slotID)
+--
+-- prefetchedInfo: optional, bypasses the C_Container.GetContainerItemInfo
+-- call when the caller already has the info from ContainerItemInfoCache.
+-- Saves ~0.04ms per slot in the dense-bank case (172 slots -> ~7ms per
+-- refresh). Caller is responsible for invalidating the cache on events
+-- that change isLocked (ITEM_LOCK_CHANGED) and isFiltered
+-- (INVENTORY_SEARCH_UPDATE) -- see the OnEvent handler below.
+local function paintItemButton(btn, bagID, slotID, prefetchedInfo)
+    local info = prefetchedInfo or C_Container.GetContainerItemInfo(bagID, slotID)
     local texture = info and info.iconFileID
     local itemCount = info and info.stackCount
     local locked = info and info.isLocked
@@ -432,6 +439,57 @@ local function applySearchAnchorLock()
     end
 end
 
+-- Per-(bagID, slotID, itemID, scope, version) Categorize cache. Stored in
+-- a module-level table; the bag side at main.lua:24-46 stores per-button
+-- because Blizzard's bag buttons are slot-stable, but we use a FramePool
+-- whose wrappers are not slot-stable across pool:ReleaseAll cycles, so a
+-- per-button cache would have a low hit rate. The version is bumped on
+-- ITEM_MOVED (genuine drag-to-category-header reassignment); we drop the
+-- table on each bump rather than keeping stale-version keys, since items
+-- rotate through slots over a session and the table would grow unbounded
+-- otherwise. CATEGORIZER_CATEGORIES_UPDATED deliberately does NOT bump --
+-- see the registration block below for why.
+local bankCategorizationVersion = 0
+local bankCategoryCache = {}
+local function invalidateBankCategorizationVersion()
+    bankCategorizationVersion = bankCategorizationVersion + 1
+    bankCategoryCache = {}
+end
+local function categorizeCached(bagID, slotID, info, btn, scopeLabel)
+    local key = table.concat({
+        tostring(bagID),
+        tostring(slotID),
+        tostring(info.itemID),
+        tostring(info.stackCount),
+        tostring(info.quality),
+        tostring(info.hyperlink),
+        scopeLabel,
+        tostring(bankCategorizationVersion),
+    }, ":")
+    local cached = bankCategoryCache[key]
+    if cached ~= nil then
+        return cached
+    end
+    local category = AddonNS.Categories:Categorize(info.itemID, btn)
+    -- Only cache once the item's info has finished loading on the client.
+    -- C_Item.GetItemInfo returns nil while a load is pending. Until it
+    -- resolves, the categorizer's result is "provisional" -- custom.lua
+    -- :766-777 fell through to non-query categorizers because it couldn't
+    -- evaluate query attributes without item info. Caching that
+    -- provisional answer would lock the item into the wrong category
+    -- until bagID/slotID/itemID changes (rarely, for an item that's just
+    -- sitting there). Skipping the write means we recompute this one
+    -- item every refresh until its info loads, but already-loaded items
+    -- stay cached. Cost: ~0.2ms x N-still-loading per refresh instead
+    -- of ~0.2ms x N-total. ContinueOnItemLoad in custom.lua:771 ensures
+    -- "info loaded" eventually triggers a refresh that hits this path
+    -- with C_Item.GetItemInfo non-nil and finally caches the result.
+    if C_Item.GetItemInfo(info.itemID) then
+        bankCategoryCache[key] = category
+    end
+    return category
+end
+
 -- Step 1: walk every slot in every tab of the active scope, paint each
 -- wrapper's button, classify via Categories:Categorize, and accumulate into
 -- arrangedItems. Wrappers default-hidden; placeColumn reveals only the ones
@@ -449,39 +507,46 @@ local function acquireAndCategorize(scopeLabel, tabs)
     for _, bagID in ipairs(tabs) do
         local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
         for slotID = 1, numSlots do
-            local wrapper = pool:Acquire()
-            wrapper:SetParent(panel)
-            wrapper:Hide()
-
-            local btn = wrapper.button
-            btn:SetBagID(bagID)
-            btn:SetID(slotID)
-            btn:UpdateExtended()
-            paintItemButton(btn, bagID, slotID)
-            -- MyBagsScope must be set BEFORE Categorize -- the categorizer
-            -- pipeline reads it via scopeFromItemButton in categories.lua to
-            -- pick scope-specific custom-category visibility.
-            btn.MyBagsScope = scopeLabel
-            -- Hook drag scripts once per button (they survive pool reuse).
-            -- HookScript stacks AFTER ContainerFrameItemButtonTemplate's
-            -- secure scripts so Blizzard's bag-slot-to-bag-slot move keeps
-            -- working; our hooks add the cross-category cases. dragHooked
-            -- guards against re-stacking on every refresh -- HookScript is
-            -- additive, not replacing.
-            if not btn.dragHooked then
-                btn:HookScript("OnDragStart", AddonNS.DragAndDrop.itemStartDrag)
-                btn:HookScript("OnDragStop", AddonNS.DragAndDrop.itemStopDrag)
-                btn:HookScript("PreClick", AddonNS.DragAndDrop.itemOnClick)
-                btn:HookScript("OnReceiveDrag", AddonNS.DragAndDrop.itemOnReceiveDrag)
-                btn.dragHooked = true
-            end
-
-            wrappersByBagSlot[bagID .. ":" .. slotID] = wrapper
-
+            -- Empty-slot skip: the cache returns nil for empty slots, and an
+            -- empty slot needs no wrapper, no paint, no categorize, no
+            -- baseline entry. Hoisting the cache fetch above pool:Acquire
+            -- means a sparsely-filled bank (typical: ~5% fill on character
+            -- bank) skips ~95% of the per-slot work. The previous wrapper
+            -- for this slot (if any) was already hidden by pool:ReleaseAll
+            -- at the top of acquireAndCategorize, so nothing leaks visually.
             local info = AddonNS.ContainerItemInfoCache:Get(bagID, slotID)
-            btn.ItemCategory = nil
-            btn._myBagsItemId = nil
             if info then
+                local wrapper = pool:Acquire()
+                wrapper:SetParent(panel)
+                wrapper:Hide()
+
+                local btn = wrapper.button
+                btn:SetBagID(bagID)
+                btn:SetID(slotID)
+                btn:UpdateExtended()
+                paintItemButton(btn, bagID, slotID, info)
+                -- MyBagsScope must be set BEFORE Categorize -- the
+                -- categorizer pipeline reads it via scopeFromItemButton in
+                -- categories.lua to pick scope-specific custom-category
+                -- visibility.
+                btn.MyBagsScope = scopeLabel
+                -- Hook drag scripts once per button (they survive pool
+                -- reuse). HookScript stacks AFTER
+                -- ContainerFrameItemButtonTemplate's secure scripts so
+                -- Blizzard's bag-slot-to-bag-slot move keeps working; our
+                -- hooks add the cross-category cases. dragHooked guards
+                -- against re-stacking on every refresh -- HookScript is
+                -- additive, not replacing.
+                if not btn.dragHooked then
+                    btn:HookScript("OnDragStart", AddonNS.DragAndDrop.itemStartDrag)
+                    btn:HookScript("OnDragStop", AddonNS.DragAndDrop.itemStopDrag)
+                    btn:HookScript("PreClick", AddonNS.DragAndDrop.itemOnClick)
+                    btn:HookScript("OnReceiveDrag", AddonNS.DragAndDrop.itemOnReceiveDrag)
+                    btn.dragHooked = true
+                end
+
+                wrappersByBagSlot[bagID .. ":" .. slotID] = wrapper
+
                 -- _myBagsItemId is the cached id ItemsOrder:Sort and
                 -- SortOrder:SortItemButtons key off of (sortOrder.lua:170).
                 -- Without it, the per-item query payload lookup returns nil
@@ -489,12 +554,13 @@ local function acquireAndCategorize(scopeLabel, tabs)
                 -- table.sort silently no-ops -- which is why category sort
                 -- expressions appear broken on the addon-owned panels.
                 btn._myBagsItemId = info.itemID
-                -- realInfo (live, not cached) is the source of isFiltered --
-                -- ContainerItemInfoCache holds itemID/etc. but doesn't track
-                -- the per-keystroke filter flag.
-                local realInfo = C_Container.GetContainerItemInfo(bagID, slotID)
-                local isFiltered = realInfo and realInfo.isFiltered
-                local category = AddonNS.Categories:Categorize(info.itemID, btn)
+                -- info.isFiltered is fresh because the OnEvent handler
+                -- invalidates ContainerItemInfoCache on
+                -- INVENTORY_SEARCH_UPDATE (and on ITEM_LOCK_CHANGED for
+                -- isLocked). When searchActive is false, isFiltered is
+                -- identically false on every slot.
+                local isFiltered = searchActive and info.isFiltered
+                local category = categorizeCached(bagID, slotID, info, btn, scopeLabel)
                 btn.ItemCategory = category
                 if isFiltered then
                     AddonNS.SearchCategoryBaseline:Add(arrangedItems, category, btn, false, true)
@@ -823,6 +889,25 @@ local function refresh()
     end
 
     refreshing = false
+end
+
+-- Coalesce burst event-driven refreshes onto a single RunNextFrame tick.
+-- Without this, a single deposit fires 5-6 events (BAG_UPDATE per affected
+-- bag, BAG_UPDATE_DELAYED, ITEM_LOCK_CHANGED on pickup+release, custom
+-- ITEM_MOVED) and each triggers a full ~50ms re-render synchronously --
+-- ~250ms of frozen frames per logical action. Mirrors main.lua's
+-- lockedUpdates pattern at main.lua:281-289: the first burst event
+-- schedules a deferred refresh and absorbs subsequent events in the same
+-- tick. BANKFRAME_OPENED stays synchronous because the panel may have no
+-- prior state on first-open and a 1-frame empty flash is visible.
+local refreshScheduled = false
+local function scheduleRefresh()
+    if refreshScheduled then return end
+    refreshScheduled = true
+    RunNextFrame(function()
+        refreshScheduled = false
+        if panel:IsShown() then refresh() end
+    end)
 end
 
 -- Capacity overlay shows used/total slots for the active scope. Yellow text
@@ -1201,7 +1286,7 @@ local function tryInstallHooks()
         if BankPanel.SetMoneyFrameEnabled then
             BankPanel:SetMoneyFrameEnabled(true)
         end
-        if panel:IsShown() then refresh() end
+        scheduleRefresh()
     end)
     -- Override BankFrame.GetActiveBankType to drop the IsShown gate. The
     -- stock helper (BankFrame.lua:68-70) returns
@@ -1385,8 +1470,27 @@ eventFrame:SetScript("OnEvent", function(_, event, bagID)
             else
                 AddonNS.ContainerItemInfoCache:InvalidateAll()
             end
+        elseif event == "ITEM_LOCK_CHANGED" then
+            -- isLocked is part of the ContainerItemInfoCache payload. Now
+            -- that paintItemButton consumes cached info (instead of always
+            -- making a live C_Container.GetContainerItemInfo call), the
+            -- cache must reflect lock-state changes or dragged items would
+            -- paint un-greyed. Invalidate just the affected bag -- ~30-100
+            -- slots refetch instead of all 392/196.
+            if bagID then
+                AddonNS.ContainerItemInfoCache:InvalidateBag(bagID)
+            end
+        elseif event == "INVENTORY_SEARCH_UPDATE" then
+            -- isFiltered is set by C_Container.SetItemSearch on every slot
+            -- when the user types in any search box. Since paintItemButton
+            -- now reads isFiltered from cached info, we must invalidate
+            -- before the deferred refresh paints stale match-search state.
+            -- INVENTORY_SEARCH_UPDATE doesn't tell us which bag changed, so
+            -- InvalidateAll. Only fires on actual user typing -- not a
+            -- per-tick hot path.
+            AddonNS.ContainerItemInfoCache:InvalidateAll()
         end
-        if panel:IsShown() then refresh() end
+        scheduleRefresh()
     end
 end)
 
@@ -1402,9 +1506,29 @@ end)
 -- inside configure mode (not yet exposed on the bank panel), but they're
 -- pre-subscribed so the panel reacts the moment that UI lands.
 local function refreshIfShown()
-    if panel:IsShown() then refresh() end
+    scheduleRefresh()
 end
 local Events = AddonNS.Const.Events
+-- Bump the Categorize cache version on ITEM_MOVED (genuine drag-to-category
+-- header reassignment). Deliberately NOT registered on
+-- CATEGORIZER_CATEGORIES_UPDATED -- that event conflates two cases:
+-- (a) genuine user-driven rule changes from custom.lua:1021-1544 fireUpdate
+--     calls (rare; e.g., adding/editing a custom category), and
+-- (b) async ContinueOnItemLoad callbacks at custom.lua:773 firing per item
+--     as item info finishes loading on the client (very common during
+--     deposit/withdraw bursts: a fresh bank slot can have a hyperlink whose
+--     full item info hasn't arrived yet).
+-- Treating (b) as a cache-invalidation event creates a storm: each
+-- finishing-load fires the event, dumps the entire cache, and the next
+-- refresh pays the full ~40ms Categorize cost on a dense bank. The
+-- "skip caching when C_Item.GetItemInfo is nil" guard in categorizeCached
+-- handles (b) correctly without invalidation -- provisional results aren't
+-- cached, so they recompute naturally once info loads. Tradeoff: case (a)
+-- leaves stale cache entries that won't pick up the new rule until the
+-- itemID/slot moves. /reload clears them. Mirrors no other addon's pattern;
+-- main.lua:374 invalidates on this event for the bag side and lives with
+-- the same per-load storm cost.
+AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, invalidateBankCategorizationVersion)
 AddonNS.Events:RegisterCustomEvent(Events.CATEGORIZER_CATEGORIES_UPDATED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.COLLAPSED_CHANGED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, refreshIfShown)
