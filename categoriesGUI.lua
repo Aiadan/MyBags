@@ -445,7 +445,7 @@ function AddonNS.createGUI()
                 return
             end
             AddonNS.CategoryStore:SetDefaultSortOrder(text)
-            AddonNS.QueueContainerUpdateItemLayout()
+            AddonNS.BagView:Refresh()
             popover:Hide()
         end)
 
@@ -548,7 +548,7 @@ function AddonNS.createGUI()
     end)
     AddonNS.Events:RegisterCustomEvent(AddonNS.Const.Events.SCOPE_DISABLED_CONFIG_VISIBILITY_CHANGED, function()
         updateTopRightButtons()
-        AddonNS.QueueContainerUpdateItemLayout()
+        AddonNS.BagView:Refresh()
     end)
     refreshEditModeVisuals()
 
@@ -1192,7 +1192,7 @@ function AddonNS.createGUI()
             changed = true
         end
         if changed then
-            AddonNS.QueueContainerUpdateItemLayout()
+            AddonNS.BagView:Refresh()
         end
         selectedCategoryBaseline = normalizeCategoryState(category)
         local savedName = selectedCategoryBaseline.name or "(unnamed)"
@@ -1481,7 +1481,7 @@ function AddonNS.createGUI()
             selectedCategoryBaseline = nil
         end
         refreshSelectedCategoryControls()
-        AddonNS.QueueContainerUpdateItemLayout()
+        AddonNS.BagView:Refresh()
     end
 
     containerFrame:SetScript("OnShow", function()
@@ -1494,7 +1494,7 @@ function AddonNS.createGUI()
         refreshSelectedCategoryControls()
         queryEditorFocused = false
         AddonNS.Events:TriggerCustomEvent(AddonNS.Const.Events.CUSTOM_QUERY_EDITOR_FOCUS_CHANGED, false)
-        AddonNS.QueueContainerUpdateItemLayout()
+        AddonNS.BagView:Refresh()
     end)
 
     refreshSelectedCategoryControls()
@@ -1569,7 +1569,7 @@ function AddonNS.createGUI()
                 setSelectedCategoryById(nil)
             else
                 refreshSelectedCategoryControls()
-                AddonNS.QueueContainerUpdateItemLayout();
+                AddonNS.BagView:Refresh();
             end
         end,
         enterClicksFirstButton = true,
@@ -1591,7 +1591,7 @@ function AddonNS.createGUI()
                 return
             end
             refreshSelectedCategoryControls()
-            AddonNS.QueueContainerUpdateItemLayout()
+            AddonNS.BagView:Refresh()
         end,
         timeout = 0,
         whileDead = true,

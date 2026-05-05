@@ -998,7 +998,6 @@ end)
 
 AddonNS.HideBlizzardBags()
 AddonNS.BagPanel = panel
-AddonNS.BagView = { Refresh = refresh }
 
 -- UISpecialFrames is WoW's mechanism for "close this frame on Esc and don't
 -- propagate Esc to the main menu." Frame is identified by name string, so
@@ -1030,6 +1029,8 @@ local function refreshIfShown()
         refresh()
     end
 end
+
+AddonNS.BagView = { Refresh = refreshIfShown }
 
 -- BANKFRAME_OPENED/CLOSED drive withdraw-zone visibility: the zone shows
 -- only while the bank is open, so we need a refresh when bank state flips

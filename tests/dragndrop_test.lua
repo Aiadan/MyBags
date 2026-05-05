@@ -96,7 +96,6 @@ local addonEnv = {
             }
         end,
     },
-    TriggerContainerOnTokenWatchChanged = function() end,
     printDebug = function() end,
     Const = {
         Events = {
@@ -113,7 +112,9 @@ local addonEnv = {
             }
         end,
     },
-    QueueContainerUpdateItemLayout = function() end,
+    BagView = {
+        Refresh = function() end,
+    },
 }
 
 local dragAndDropChunk = assert(loadfile("dragndrop.lua"))

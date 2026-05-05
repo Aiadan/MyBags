@@ -70,7 +70,7 @@ end
 
 local function queueRefreshForScope(scope)
     if scope == "bag" then
-        AddonNS.QueueContainerUpdateItemLayout()
+        AddonNS.BagView:Refresh()
     end
     -- Bank scopes: NewBankPanel self-refreshes on ITEM_MOVED / CATEGORY_MOVED;
     -- no explicit dispatch needed here.
@@ -78,7 +78,7 @@ end
 
 local function triggerRefreshForScope(scope)
     if scope == "bag" then
-        AddonNS.TriggerContainerOnTokenWatchChanged()
+        AddonNS.BagView:Refresh()
     end
     -- Bank scopes: NewBankPanel self-refreshes on ITEM_MOVED / CATEGORY_MOVED;
     -- no explicit dispatch needed here.

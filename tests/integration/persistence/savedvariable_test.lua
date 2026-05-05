@@ -428,8 +428,7 @@ run("script api resize increase keeps layout and adds empty right column", funct
     ctx:events():fire_game("PLAYER_LOGOUT")
 
     local before = layout_columns(ctx:snapshot())
-    ctx.AddonNS.QueueContainerUpdateItemLayout = function() end
-    ctx.AddonNS.TriggerContainerOnTokenWatchChanged = function() end
+    ctx.AddonNS.BagView = ctx.AddonNS.BagView or { Refresh = function() end }
     ctx.AddonNS:SetNumColumns(4)
     ctx:events():fire_game("PLAYER_LOGOUT")
 
