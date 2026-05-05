@@ -818,7 +818,11 @@ local function buildBagPanel()
     -- subscribes it to PLAYER_MONEY events so it updates live.
     local money = CreateFrame("Frame", "MyBagsBagPanelMoneyFrame", p, "SmallMoneyFrameTemplate")
     MoneyFrame_SetType(money, "PLAYER")
-    money:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -8, 8)
+    -- -28 (vs the default -8) clears a 16x16 PanelResizeButton in the
+    -- BOTTOMRIGHT corner. The handle itself anchors at (-2, 2); the gap
+    -- between handle's left edge (-18) and money frame's right edge (-28)
+    -- is 10px of breathing room.
+    money:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -28, 8)
     p.MoneyFrame = money
 
     -- Free slot count. Anchored to the left of the money frame so it floats
@@ -845,6 +849,10 @@ configControls = buildConfigControls(panel)
 -- getScopeFromButton inside the dispatcher, so we tag the panel once.
 panel.MyBagsScope = "bag"
 panel:SetScript("OnReceiveDrag", AddonNS.DragAndDrop.backgroundOnReceiveDrag)
+
+-- Bump above MEDIUM (action-bar default) so action-bar button labels and
+-- keybind hint text don't render on top of the panel. Mirrors bankPanel.
+panel:SetFrameStrata("HIGH")
 
 -- Reparent the global search box to our panel so users can type to filter.
 -- Blizzard's SetItemSearch (driven by this box's OnTextChanged) updates the
@@ -1084,3 +1092,67 @@ AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED_TO_COLUMN, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.SCOPE_DISABLED_CONFIG_VISIBILITY_CHANGED, refreshIfShown)
+
+-- Column-resize handle. Anchored at BOTTOMRIGHT with no rotation so the
+-- arrow points down-right and the cursor drags the panel's right edge:
+-- drag right grows, drag left shrinks. previewArea covers just the items
+-- region so the column-overlay highlights don't bleed onto the title bar
+-- or bottom-row chrome.
+local previewArea = CreateFrame("Frame", nil, panel)
+previewArea:SetPoint("TOPLEFT", panel, "TOPLEFT", PANEL_PAD_X, -PANEL_TOP_BELOW_CHROME)
+previewArea:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -PANEL_PAD_X, PANEL_PAD_BOTTOM)
+
+local function getBagColumnPixelWidth()
+    local itemSize = ITEM_SIZE + AddonNS.Const.ORIGINAL_SPACING
+    return itemSize * AddonNS.Const.ITEMS_PER_ROW + AddonNS.Const.COLUMN_SPACING
+end
+
+local bagResizeController = AddonNS.ResizeHandle:Create({
+    parentFrame = panel,
+    previewParent = previewArea,
+    anchor = {
+        point = "BOTTOMRIGHT",
+        relativeTo = panel,
+        relativePoint = "BOTTOMRIGHT",
+        x = -2,
+        y = 2,
+    },
+    GetColumnPixelWidth = getBagColumnPixelWidth,
+    GetCurrentColumns = function()
+        return AddonNS.CategoryStore:GetColumnCount("bag")
+    end,
+    GetWidth = function() return panel:GetWidth() end,
+    GetHeight = function() return panel:GetHeight() end,
+    SetWidth = function(width) panel:SetWidth(width) end,
+    SetHeight = function(height) panel:SetHeight(height) end,
+    CalculateDesiredWidth = function(startWidth, deltaX)
+        return startWidth + deltaX
+    end,
+    ApplyTargetColumns = function(target)
+        AddonNS:SetNumColumns(target, "bag")
+    end,
+    OnCancel = function()
+        AddonNS.BagView:Refresh()
+    end,
+    ShouldShow = function()
+        return panel:IsShown() and not InCombatLockdown()
+    end,
+    IsDisabled = InCombatLockdown,
+})
+
+local function refreshBagResizeHandle()
+    bagResizeController:Refresh()
+end
+
+panel:HookScript("OnShow", refreshBagResizeHandle)
+panel:HookScript("OnHide", function()
+    bagResizeController:Stop()
+    refreshBagResizeHandle()
+end)
+
+AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, refreshBagResizeHandle)
+AddonNS.Events:RegisterEvent("PLAYER_REGEN_DISABLED", function()
+    bagResizeController:Stop()
+    refreshBagResizeHandle()
+end)
+AddonNS.Events:RegisterEvent("PLAYER_REGEN_ENABLED", refreshBagResizeHandle)

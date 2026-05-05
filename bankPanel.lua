@@ -32,7 +32,11 @@ local DEPOSIT_CHECKBOX_GAP = 10
 -- slack is for visual breathing room between elements.
 local CHECKBOX_AREA_WIDTH = 32
 local CHECKBOX_MONEY_GAP = 8
-local BOTTOM_RIGHT_PAD = 12
+-- Reserves space for the BOTTOMRIGHT-anchored 16x16 PanelResizeButton plus
+-- a small visual gutter. The handle itself is at (-2, 2); leaving 28px of
+-- right pad keeps the money frame's right edge ~10px clear of the handle's
+-- left edge.
+local BOTTOM_RIGHT_PAD = 28
 local MONEY_FRAME_PLAYER_WIDTH = 180
 local MONEY_FRAME_WARBAND_WIDTH = 394
 
@@ -1410,7 +1414,10 @@ function reparentMoneyFrame(activeBankType)
     mf:SetFrameStrata(panel:GetFrameStrata())
     mf:SetFrameLevel(panel:GetFrameLevel() + 10)
     mf:ClearAllPoints()
-    mf:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -12, 6)
+    -- -28 (vs the historical -12) clears a 16x16 PanelResizeButton in the
+    -- BOTTOMRIGHT corner. BOTTOM_RIGHT_PAD above is the matching reservation
+    -- in bottomRowMinWidth so the bottom-row clamp respects this offset.
+    mf:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -28, 6)
 
     -- Same strata-inheritance gotcha as AutoDepositFrame children: SetParent
     -- doesn't propagate strata, so without these explicit calls the children
@@ -1540,3 +1547,83 @@ AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED_TO_COLUMN, refreshIfSho
 -- tint (gold/white) is recomputed inside refresh.
 AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.SCOPE_DISABLED_CONFIG_VISIBILITY_CHANGED, refreshIfShown)
+
+-- Public Refresh API. Mirrors AddonNS.BagView's shape so SetNumColumns can
+-- dispatch a refresh after a column-count change without knowing whether
+-- the active scope is bag, character bank, or warband bank. scheduleRefresh
+-- already gates on panel:IsShown() inside its RunNextFrame closure.
+AddonNS.BankPanel = { Refresh = scheduleRefresh }
+
+-- Column-resize handle. Same BOTTOMRIGHT-anchored layout as the bag panel.
+-- The active scope (character vs warband) is read at apply time so the
+-- handle drives whichever bank type is currently visible. minColumns/
+-- maxColumns differ from the bag panel (5..10 vs 3..8) -- normalizeColumnCount
+-- in init.lua enforces the same range, so this just gives the handle the
+-- right width-to-column math during drag.
+local function getBankColumnPixelWidth()
+    local itemSize = ITEM_SIZE + AddonNS.Const.ORIGINAL_SPACING
+    return itemSize * AddonNS.Const.ITEMS_PER_ROW + AddonNS.Const.COLUMN_SPACING
+end
+
+local function bankScopeForActiveType()
+    if getActiveBankType() == Enum.BankType.Account then
+        return "bank-account"
+    end
+    return "bank-character"
+end
+
+local bankPreviewArea = CreateFrame("Frame", nil, panel)
+bankPreviewArea:SetPoint("TOPLEFT", panel, "TOPLEFT", PANEL_PAD_X, -PANEL_TOP_BELOW_CHROME)
+bankPreviewArea:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -PANEL_PAD_X, PANEL_PAD_BOTTOM)
+
+local bankResizeController = AddonNS.ResizeHandle:Create({
+    parentFrame = panel,
+    previewParent = bankPreviewArea,
+    minColumns = 5,
+    maxColumns = 10,
+    anchor = {
+        point = "BOTTOMRIGHT",
+        relativeTo = panel,
+        relativePoint = "BOTTOMRIGHT",
+        x = -2,
+        y = 2,
+    },
+    GetColumnPixelWidth = getBankColumnPixelWidth,
+    GetCurrentColumns = function()
+        return AddonNS.CategoryStore:GetColumnCount(bankScopeForActiveType())
+    end,
+    GetWidth = function() return panel:GetWidth() end,
+    GetHeight = function() return panel:GetHeight() end,
+    SetWidth = function(width) panel:SetWidth(width) end,
+    SetHeight = function(height) panel:SetHeight(height) end,
+    CalculateDesiredWidth = function(startWidth, deltaX)
+        return startWidth + deltaX
+    end,
+    ApplyTargetColumns = function(target)
+        AddonNS:SetNumColumns(target, bankScopeForActiveType())
+    end,
+    OnCancel = function()
+        AddonNS.BankPanel:Refresh()
+    end,
+    ShouldShow = function()
+        return panel:IsShown() and not InCombatLockdown()
+    end,
+    IsDisabled = InCombatLockdown,
+})
+
+local function refreshBankResizeHandle()
+    bankResizeController:Refresh()
+end
+
+panel:HookScript("OnShow", refreshBankResizeHandle)
+panel:HookScript("OnHide", function()
+    bankResizeController:Stop()
+    refreshBankResizeHandle()
+end)
+
+AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, refreshBankResizeHandle)
+AddonNS.Events:RegisterEvent("PLAYER_REGEN_DISABLED", function()
+    bankResizeController:Stop()
+    refreshBankResizeHandle()
+end)
+AddonNS.Events:RegisterEvent("PLAYER_REGEN_ENABLED", refreshBankResizeHandle)

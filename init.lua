@@ -101,11 +101,9 @@ function AddonNS:SetNumColumns(count, scope)
     AddonNS.Categories:SetColumnCount(normalized, layoutScope)
     if layoutScope == "bag" then
         AddonNS.BagView:Refresh()
+    elseif layoutScope == "bank-character" or layoutScope == "bank-account" then
+        AddonNS.BankPanel:Refresh()
     end
-    -- Bank scopes: NewBankPanel currently relies on a follow-up event (item
-    -- move, drag, scope change) to repaint after a column-count change. If
-    -- that proves jarring in practice, add a dedicated COLUMN_COUNT_CHANGED
-    -- event here and have NewBankPanel listen for it.
     return normalized
 end
 
