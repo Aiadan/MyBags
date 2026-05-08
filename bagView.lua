@@ -61,8 +61,15 @@ AddonNS.GetBagCapacityState = getBagCapacityState
 -- Replicates the per-button half of ContainerFrameMixin:UpdateItems
 -- (Blizzard ContainerFrame.lua:1030-1078) so icons / quality borders /
 -- counts / quest markers / cooldowns paint correctly on our pool's buttons.
-local function paintItemButton(btn, bagID, slotID)
-    local info = C_Container.GetContainerItemInfo(bagID, slotID)
+--
+-- prefetchedInfo: optional. When the caller already has a
+-- ContainerItemInfoCache payload, hand it in to skip a redundant live
+-- C_Container.GetContainerItemInfo. The cache feeds isLocked and
+-- isFiltered too, so the OnEvent handler below MUST invalidate on
+-- ITEM_LOCK_CHANGED and INVENTORY_SEARCH_UPDATE -- otherwise dragged
+-- items paint un-greyed and the search highlight goes stale.
+local function paintItemButton(btn, bagID, slotID, prefetchedInfo)
+    local info = prefetchedInfo or C_Container.GetContainerItemInfo(bagID, slotID)
     local texture = info and info.iconFileID
     local itemCount = info and info.stackCount
     local locked = info and info.isLocked
@@ -317,6 +324,44 @@ local function applySearchAnchorLock()
     end
 end
 
+-- Per-(bagID, slotID, itemID, scope, version) Categorize cache. Mirrors
+-- bankPanel's approach: a FramePool's wrappers are not slot-stable across
+-- pool:ReleaseAll cycles, so a per-button cache (the legacy main.lua:24-46
+-- pattern) would have a low hit rate. The version is bumped on ITEM_MOVED
+-- only (genuine drag-to-category-header reassignment); CATEGORIZER_
+-- CATEGORIES_UPDATED is deliberately not a bump trigger because async
+-- ContinueOnItemLoad callbacks fire it per-item during deposit/withdraw
+-- bursts, and treating each as an invalidation creates a storm. The
+-- "skip caching when C_Item.GetItemInfo is nil" guard handles
+-- still-loading items correctly without a version bump.
+local bagCategorizationVersion = 0
+local bagCategoryCache = {}
+local function invalidateBagCategorizationVersion()
+    bagCategorizationVersion = bagCategorizationVersion + 1
+    bagCategoryCache = {}
+end
+local function categorizeCached(bagID, slotID, info, btn)
+    local key = table.concat({
+        tostring(bagID),
+        tostring(slotID),
+        tostring(info.itemID),
+        tostring(info.stackCount),
+        tostring(info.quality),
+        tostring(info.hyperlink),
+        "bag",
+        tostring(bagCategorizationVersion),
+    }, ":")
+    local cached = bagCategoryCache[key]
+    if cached ~= nil then
+        return cached
+    end
+    local category = AddonNS.Categories:Categorize(info.itemID, btn)
+    if C_Item.GetItemInfo(info.itemID) then
+        bagCategoryCache[key] = category
+    end
+    return category
+end
+
 -- Step 1: acquire a wrapper per bag slot, paint its button, categorize.
 -- Wrappers default hidden; the layout step shows the ones it places.
 local function acquireAndCategorize()
@@ -328,45 +373,39 @@ local function acquireAndCategorize()
     for bagID = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
         local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
         for slotID = 1, numSlots do
-            local wrapper = pool:Acquire()
-            wrapper:SetParent(panel)
-            wrapper:Hide()
-
-            local btn = wrapper.button
-            btn:SetBagID(bagID)
-            btn:SetID(slotID)
-            btn:UpdateExtended()
-            paintItemButton(btn, bagID, slotID)
-            btn.MyBagsScope = "bag"
-            -- Hook drag scripts once per button (they survive pool reuse).
-            -- HookScript stacks AFTER ContainerFrameItemButtonTemplate's
-            -- secure scripts so Blizzard's bag-slot-to-bag-slot move keeps
-            -- working; our hooks add the cross-category cases.
-            if not btn.dragHooked then
-                btn:HookScript("OnDragStart", AddonNS.DragAndDrop.itemStartDrag)
-                btn:HookScript("OnDragStop", AddonNS.DragAndDrop.itemStopDrag)
-                btn:HookScript("PreClick", AddonNS.DragAndDrop.itemOnClick)
-                btn:HookScript("OnReceiveDrag", AddonNS.DragAndDrop.itemOnReceiveDrag)
-                btn.dragHooked = true
-            end
-
-            local key = bagID .. ":" .. slotID
-            wrappersByBagSlot[key] = wrapper
-
+            -- Empty-slot skip: cache returns nil for empty slots; no wrapper,
+            -- paint, categorize, or baseline entry is needed. Hoisting the
+            -- fetch above pool:Acquire skips ~all per-slot work for empty
+            -- slots in mostly-empty bags. Mirrors bankPanel's pattern.
             local info = AddonNS.ContainerItemInfoCache:Get(bagID, slotID)
-            btn.ItemCategory = nil
-            btn._myBagsItemId = nil
             if info then
-                -- _myBagsItemId is the cached id ItemsOrder:Sort and
-                -- SortOrder:SortItemButtons key off of (sortOrder.lua:170).
-                -- Without it, the per-item query payload lookup returns nil
-                -- for every button, the comparator branch never fires, and
-                -- table.sort silently no-ops -- which is why category sort
-                -- expressions appear broken on the addon-owned panels.
+                local wrapper = pool:Acquire()
+                wrapper:SetParent(panel)
+                wrapper:Hide()
+
+                local btn = wrapper.button
+                btn:SetBagID(bagID)
+                btn:SetID(slotID)
+                btn:UpdateExtended()
+                paintItemButton(btn, bagID, slotID, info)
+                btn.MyBagsScope = "bag"
+                if not btn.dragHooked then
+                    btn:HookScript("OnDragStart", AddonNS.DragAndDrop.itemStartDrag)
+                    btn:HookScript("OnDragStop", AddonNS.DragAndDrop.itemStopDrag)
+                    btn:HookScript("PreClick", AddonNS.DragAndDrop.itemOnClick)
+                    btn:HookScript("OnReceiveDrag", AddonNS.DragAndDrop.itemOnReceiveDrag)
+                    btn.dragHooked = true
+                end
+
+                wrappersByBagSlot[bagID .. ":" .. slotID] = wrapper
+
                 btn._myBagsItemId = info.itemID
-                local realInfo = C_Container.GetContainerItemInfo(bagID, slotID)
-                local isFiltered = realInfo and realInfo.isFiltered
-                local category = AddonNS.Categories:Categorize(info.itemID, btn)
+                -- info.isFiltered is fresh because the OnEvent handler
+                -- invalidates ContainerItemInfoCache on
+                -- INVENTORY_SEARCH_UPDATE. Gate on searchActive so an empty
+                -- search box never reads a stale flag.
+                local isFiltered = searchActive and info.isFiltered
+                local category = categorizeCached(bagID, slotID, info, btn)
                 btn.ItemCategory = category
                 if isFiltered then
                     AddonNS.SearchCategoryBaseline:Add(arrangedItems, category, btn, false, true)
@@ -1032,13 +1071,26 @@ end
 
 AddonNS.InstallToggleInterceptors(show, hide, isShown)
 
-local function refreshIfShown()
-    if panel:IsShown() then
-        refresh()
-    end
+-- Coalesce burst event-driven refreshes onto a single RunNextFrame tick.
+-- See bankPanel.lua's matching block for full rationale: a single deposit
+-- fires 5-6 events, and without coalescing each triggers a synchronous
+-- ~50ms refresh. The first burst event schedules a deferred refresh and
+-- subsequent events in the same tick are absorbed.
+local refreshScheduled = false
+local function scheduleRefresh()
+    if refreshScheduled then return end
+    refreshScheduled = true
+    RunNextFrame(function()
+        refreshScheduled = false
+        if panel:IsShown() then refresh() end
+    end)
 end
 
-AddonNS.BagView = { Refresh = refreshIfShown }
+-- Public Refresh API. Mirrors AddonNS.BankPanel's shape so SetNumColumns
+-- and other dispatchers can call into either panel without caring whether
+-- the refresh runs sync or coalesced; scheduleRefresh's own RunNextFrame
+-- closure already gates on panel:IsShown().
+AddonNS.BagView = { Refresh = scheduleRefresh }
 
 -- BANKFRAME_OPENED/CLOSED drive withdraw-zone visibility: the zone shows
 -- only while the bank is open, so we need a refresh when bank state flips
@@ -1055,7 +1107,32 @@ eventFrame:RegisterEvent("BANKFRAME_CLOSED")
 -- the full rationale -- without it, drag-to-recategorize leaves icons
 -- greyed until an unrelated BAG_UPDATE eventually repaints.
 eventFrame:RegisterEvent("ITEM_LOCK_CHANGED")
-eventFrame:SetScript("OnEvent", refreshIfShown)
+eventFrame:SetScript("OnEvent", function(_, event, bagID)
+    -- main.lua's AddonNS.Events:BAG_UPDATE handler also invalidates
+    -- ContainerItemInfoCache for the bag range, so this block is partly
+    -- redundant while main.lua is still loaded. We mirror the invalidation
+    -- here anyway because (a) main.lua's handler does NOT cover
+    -- ITEM_LOCK_CHANGED or INVENTORY_SEARCH_UPDATE -- and the prefetched-
+    -- info pattern above reads isLocked / isFiltered from the cache, so
+    -- those events MUST invalidate or icons paint stale; and (b) Stage D
+    -- step 6 deletes main.lua, at which point this becomes the sole
+    -- invalidation site. Double invalidation in the BAG_UPDATE path is
+    -- harmless.
+    if event == "BAG_UPDATE" or event == "BAG_UPDATE_DELAYED" then
+        if bagID and bagID <= Enum.BagIndex.ReagentBag then
+            AddonNS.ContainerItemInfoCache:InvalidateBag(bagID)
+        elseif bagID == nil then
+            AddonNS.ContainerItemInfoCache:InvalidateAll()
+        end
+    elseif event == "ITEM_LOCK_CHANGED" then
+        if bagID then
+            AddonNS.ContainerItemInfoCache:InvalidateBag(bagID)
+        end
+    elseif event == "INVENTORY_SEARCH_UPDATE" then
+        AddonNS.ContainerItemInfoCache:InvalidateAll()
+    end
+    scheduleRefresh()
+end)
 
 -- Blizzard's ContainerFrameMixin:UpdateSearchBox unconditionally reparents
 -- BagItemSearchBox to its container (ContainerFrame.lua:969-986). It fires
@@ -1079,19 +1156,27 @@ end
 -- same events for the (now-hidden) ContainerFrameCombinedBags; we duplicate
 -- here so the addon panel stays in sync. Stage D removes the duplicate.
 local Events = AddonNS.Const.Events
-AddonNS.Events:RegisterCustomEvent(Events.CATEGORIZER_CATEGORIES_UPDATED, refreshIfShown)
-AddonNS.Events:RegisterCustomEvent(Events.COLLAPSED_CHANGED, refreshIfShown)
+-- Bump the Categorize cache version on ITEM_MOVED (drag-to-header
+-- reassignment) and CATEGORY_RULES_CHANGED (e.g. right-click "New" to
+-- clear). See bankPanel.lua's matching registration for why we
+-- deliberately do NOT bump on CATEGORIZER_CATEGORIES_UPDATED -- that
+-- event is also fired by async ContinueOnItemLoad callbacks and would
+-- create a per-load storm of cache flushes during deposit bursts.
+AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, invalidateBagCategorizationVersion)
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_RULES_CHANGED, invalidateBagCategorizationVersion)
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORIZER_CATEGORIES_UPDATED, scheduleRefresh)
+AddonNS.Events:RegisterCustomEvent(Events.COLLAPSED_CHANGED, scheduleRefresh)
 -- ITEM_MOVED (not ITEM_CATEGORY_CHANGED) is what triggerItemMoved emits in
 -- dragndrop.lua:160 when an item is dropped onto a category header --
 -- ITEM_CATEGORY_CHANGED is defined in init.lua but never fired anywhere.
 -- The legacy bag chrome refreshes via QueueContainerUpdateItemLayout but
 -- our addon-owned panel needs its own subscription to ITEM_MOVED to
 -- relayout under the new category assignment.
-AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, refreshIfShown)
-AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED, refreshIfShown)
-AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED_TO_COLUMN, refreshIfShown)
-AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, refreshIfShown)
-AddonNS.Events:RegisterCustomEvent(Events.SCOPE_DISABLED_CONFIG_VISIBILITY_CHANGED, refreshIfShown)
+AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, scheduleRefresh)
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED, scheduleRefresh)
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_MOVED_TO_COLUMN, scheduleRefresh)
+AddonNS.Events:RegisterCustomEvent(Events.BAG_VIEW_MODE_CHANGED, scheduleRefresh)
+AddonNS.Events:RegisterCustomEvent(Events.SCOPE_DISABLED_CONFIG_VISIBILITY_CHANGED, scheduleRefresh)
 
 -- Column-resize handle. Anchored at BOTTOMRIGHT with no rotation so the
 -- arrow points down-right and the cursor drags the panel's right edge:

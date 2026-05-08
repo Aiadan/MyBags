@@ -60,6 +60,11 @@ end
 function NewItemCategorizer:OnRightClick()
     C_NewItems.ClearAll()
     newItems = {}
+    -- CATEGORY_RULES_CHANGED before CATEGORIZER_CATEGORIES_UPDATED so the
+    -- per-panel Categorize cache version bumps before the deferred refresh
+    -- consults it; otherwise the refresh hits the stale cache and items
+    -- stay glued to the cleared "New" category.
+    AddonNS.Events:TriggerCustomEvent(AddonNS.Const.Events.CATEGORY_RULES_CHANGED, NewItemCategorizer)
     AddonNS.Events:TriggerCustomEvent(AddonNS.Const.Events.CATEGORIZER_CATEGORIES_UPDATED, NewItemCategorizer)
     return true
 end

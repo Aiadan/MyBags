@@ -28,6 +28,12 @@ AddonNS.Const.Events.CUSTOM_CATEGORY_RENAMED = "MYBAGS_CUSTOM_CATEGORY_RENAMED";
 AddonNS.Const.Events.CUSTOM_CATEGORY_DELETED = "MYBAGS_CUSTOM_CATEGORY_DELETED";
 AddonNS.Const.Events.CUSTOM_CATEGORY_CREATED = "MYBAGS_CUSTOM_CATEGORY_CREATED";
 AddonNS.Const.Events.CATEGORIZER_CATEGORIES_UPDATED = "MYBAGS_CATEGORIZER_CATEGORIES_UPDATED";
+-- Fired only on genuine rule changes that invalidate already-categorized
+-- items (e.g. right-click "New" to clear). Distinct from
+-- CATEGORIZER_CATEGORIES_UPDATED because that event is also fired by
+-- async ContinueOnItemLoad callbacks during item-info loads, which we
+-- want to drive a refresh but NOT dump the per-slot Categorize cache.
+AddonNS.Const.Events.CATEGORY_RULES_CHANGED = "MYBAGS_CATEGORY_RULES_CHANGED";
 AddonNS.Const.Events.COLLAPSED_CHANGED = "MYBAGS_COLLAPSED_CHANGED"
 AddonNS.Const.Events.BAG_VIEW_MODE_CHANGED = "MYBAGS_BAG_VIEW_MODE_CHANGED"
 AddonNS.Const.Events.CUSTOM_QUERY_EDITOR_FOCUS_CHANGED = "MYBAGS_CUSTOM_QUERY_EDITOR_FOCUS_CHANGED"

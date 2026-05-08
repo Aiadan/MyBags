@@ -2,6 +2,7 @@ local removedBag = nil
 local removedSlot = nil
 local triggeredEventName = nil
 local triggeredEventCategorizer = nil
+local triggeredEventLog = {}
 
 C_NewItems = {
   RemoveNewItem = function(bagID, slotIndex)
@@ -24,6 +25,7 @@ local addonEnv = {
   Const = {
     Events = {
       CATEGORIZER_CATEGORIES_UPDATED = "CATEGORIZER_CATEGORIES_UPDATED",
+      CATEGORY_RULES_CHANGED = "CATEGORY_RULES_CHANGED",
     },
   },
   Categories = {
@@ -36,6 +38,7 @@ local addonEnv = {
     TriggerCustomEvent = function(_, eventName, categorizer)
       triggeredEventName = eventName
       triggeredEventCategorizer = categorizer
+      table.insert(triggeredEventLog, eventName)
     end,
   },
   printDebug = function() end,
@@ -77,3 +80,5 @@ local refreshed = registeredCategorizer:OnRightClick()
 assert(refreshed == true, "OnRightClick reports refresh required")
 assert(triggeredEventName == addonEnv.Const.Events.CATEGORIZER_CATEGORIES_UPDATED, "OnRightClick triggers categorizer updated event")
 assert(triggeredEventCategorizer == registeredCategorizer, "OnRightClick passes New categorizer as event payload")
+assert(triggeredEventLog[1] == addonEnv.Const.Events.CATEGORY_RULES_CHANGED, "OnRightClick fires CATEGORY_RULES_CHANGED before CATEGORIZER_CATEGORIES_UPDATED so panel cache versions bump first")
+assert(triggeredEventLog[2] == addonEnv.Const.Events.CATEGORIZER_CATEGORIES_UPDATED, "OnRightClick fires CATEGORIZER_CATEGORIES_UPDATED second")

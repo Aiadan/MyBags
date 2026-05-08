@@ -1536,6 +1536,11 @@ local Events = AddonNS.Const.Events
 -- main.lua:374 invalidates on this event for the bag side and lives with
 -- the same per-load storm cost.
 AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, invalidateBankCategorizationVersion)
+-- CATEGORY_RULES_CHANGED fires on genuine user rule edits (right-click
+-- "New" to clear, etc.), distinct from CATEGORIZER_CATEGORIES_UPDATED
+-- which also fires for async ContinueOnItemLoad. Bumping on the narrower
+-- event preserves the storm-avoidance rationale above.
+AddonNS.Events:RegisterCustomEvent(Events.CATEGORY_RULES_CHANGED, invalidateBankCategorizationVersion)
 AddonNS.Events:RegisterCustomEvent(Events.CATEGORIZER_CATEGORIES_UPDATED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.COLLAPSED_CHANGED, refreshIfShown)
 AddonNS.Events:RegisterCustomEvent(Events.ITEM_MOVED, refreshIfShown)
