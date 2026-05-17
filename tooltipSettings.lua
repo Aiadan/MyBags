@@ -82,5 +82,19 @@ function AddonNS.TooltipSettings:IsTooltipDisabled()
 end
 
 function AddonNS.TooltipSettings:ShouldShowShiftHintWhenNotHeld()
-    return self:GetMode() == MODE_DEFAULT
+    local mode = self:GetMode()
+    if mode == MODE_DEFAULT then
+        return true
+    end
+    -- In edit_only mode the tooltip is functional only while categories
+    -- config mode is active; show the hint in that window so the user
+    -- knows shift expands the matched-categories list. Skipping the hint
+    -- here meant the feature appeared dead even when it was wired up --
+    -- shift-hold worked, but nothing prompted the user to try it.
+    if mode == MODE_EDIT_ONLY then
+        return AddonNS.BagViewState ~= nil and AddonNS.BagViewState:IsCategoriesConfigMode()
+    end
+    -- shift_only deliberately suppresses the hint: the user picked the
+    -- mode knowing shift is the gate. disabled obviously suppresses it.
+    return false
 end

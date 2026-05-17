@@ -1,5 +1,9 @@
+local configModeActive = false
 local addonEnv = {
     db = {},
+    BagViewState = {
+        IsCategoriesConfigMode = function() return configModeActive end,
+    },
 }
 
 local tooltipSettingsChunk = assert(loadfile("tooltipSettings.lua"))
@@ -21,8 +25,18 @@ assertTrue(not addonEnv.TooltipSettings:ShouldShowShiftHintWhenNotHeld(), "shift
 assertTrue(not addonEnv.TooltipSettings:IsTooltipDisabled(), "shift_only does not disable tooltip modifications")
 assertTrue(addonEnv.db.settings.tooltipMode == addonEnv.TooltipSettings.MODE_SHIFT_ONLY, "shift_only persisted")
 
+addonEnv.TooltipSettings:SetMode(addonEnv.TooltipSettings.MODE_EDIT_ONLY)
+configModeActive = false
+assertTrue(addonEnv.TooltipSettings:IsTooltipDisabled(), "edit_only disables tooltip while config mode inactive")
+assertTrue(not addonEnv.TooltipSettings:ShouldShowShiftHintWhenNotHeld(), "edit_only suppresses shift hint while config mode inactive")
+configModeActive = true
+assertTrue(not addonEnv.TooltipSettings:IsTooltipDisabled(), "edit_only enables tooltip while config mode active")
+assertTrue(addonEnv.TooltipSettings:ShouldShowShiftHintWhenNotHeld(), "edit_only shows shift hint while config mode active")
+configModeActive = false
+
 addonEnv.TooltipSettings:SetMode(addonEnv.TooltipSettings.MODE_DISABLED)
 assertTrue(addonEnv.TooltipSettings:IsTooltipDisabled(), "disabled mode disables tooltip modifications")
+assertTrue(not addonEnv.TooltipSettings:ShouldShowShiftHintWhenNotHeld(), "disabled mode suppresses shift hint")
 assertTrue(addonEnv.db.settings.tooltipMode == addonEnv.TooltipSettings.MODE_DISABLED, "disabled persisted")
 
 addonEnv.TooltipSettings:SetMode("unexpected")
