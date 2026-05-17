@@ -13,7 +13,7 @@
 # ## SavedVariables: MyBagsDB, MyBagsDBGlobal
 #@end-non-debug@
 #@debug@
-## SavedVariables: dev_MyBagsDB, dev_MyBagsDBGlobal
+## SavedVariables: dev_MyBagsDB, dev_MyBagsDBGlobal, dev_MyBagsTaintLog
 #@end-debug@
 
 #@debug@

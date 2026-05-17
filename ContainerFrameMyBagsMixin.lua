@@ -127,18 +127,6 @@ local function updateItemSlots(self, ...)
 end;
 hooksecurefunc(ContainerFrameCombinedBags, "UpdateItemSlots", updateItemSlots)
 
--- Workaround: Blizzard normally opens bags from BankFrame:OnShow after ShowUIPanel(BankFrame).
--- Forcing OpenAllBags before BankFrame_Open changes that order so bag frames are already open
--- before the bank frame runs its normal show flow, which avoids the observed taint path.
-local oldBankFrame_Open = BankFrame_Open
-function BankFrame_Open()
-    OpenAllBags(BankFrame)
-    local searchText = BankItemSearchBox:GetText();
-    BankItemSearchBox:SetText("");
-    oldBankFrame_Open()
-    BankItemSearchBox:SetText(searchText);
-end
-
 -- need to overwrite this as it is used during enumeration of items in the bags so otherwise it would not incorporate reagentsContainer
 local function setBagSize(self)
     self.size = 0;
@@ -153,28 +141,6 @@ hooksecurefunc(ContainerFrameCombinedBags, "SetBagSize", setBagSize)
 function TaintingContainerFrameMyBagsMixin:MatchesBagID(id) -- override to include reagent bags, marked as something that can still easily taint.
     return id >= Enum.BagIndex.Backpack and id <= Enum.BagIndex.ReagentBag;
 end
-
--- ToggleAllBags closes backpack first, then checks IsBagOpen for reagent.
--- Since reagent is merged into combined bags here, report it open to keep close/open accounting consistent.
-
-local orginal_ToggleAllBags = ToggleAllBags;
-
-function ToggleAllBags()
-    local isUsingCombinedBags = ContainerFrameSettingsManager:IsUsingCombinedBags();
-    if (isUsingCombinedBags) then
-        if IsBagOpen(Enum.BagIndex.Backpack) then
-            CloseBackpack();
-            CloseBag(5)
-            EventRegistry:TriggerEvent("ContainerFrame.CloseAllBags");
-        else
-            OpenBackpack()
-        end
-    else
-        orginal_ToggleAllBags()
-    end
-end
-
--- ToggleAllBags end override
 
 function ContainerFrameMyBagsMixin:CalculateHeightForCategoriesTitles()
     return self.MyBags.height - self.MyBags.rows * (self.Items[1]:GetHeight() + ITEM_SPACING);

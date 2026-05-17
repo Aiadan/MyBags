@@ -112,21 +112,11 @@ local function getFrameScale(frame)
     return bagScale
 end
 
-function FrameParametersOverride:OverrideScale(frame, _)
+function FrameParametersOverride:OverrideScale(frame, label)
+    AddonNS.TaintLog("WRITE " .. tostring(label or "?") .. ".SetScale = function (assigning over Blizzard method) @ FrameParameters.lua:OverrideScale")
     local oldSetScale = frame.SetScale;
-    -- function frame:SetScale(scale)
-    --     local stack = debugstack(2, 1, 0) -- Skip 2 levels to get the caller's stack trace
-    --     if string.find(stack, ignoreFile) then
-    --         scale = frame:GetScale();     -- ignore the change
-    --     end
-    --     scale = scale > 0.75 and 0.75 or scale;
-    --     return oldSetScale(self, scale);
-    -- end
     function frame:SetScale(_)
-        -- local stack = debugstack(2, 1, 0) -- Skip 2 levels to get the caller's stack trace
-        -- if string.find(stack, ignoreFile) then
-        --     scale = frame:GetScale();     -- ignore the change
-        -- end
+        AddonNS.TaintLog("CALL " .. tostring(label or "?") .. ":SetScale() dispatched to addon override @ FrameParameters.lua:SetScale")
         local scale = getFrameScale(frame)
         return oldSetScale(frame, scale);
     end
@@ -205,6 +195,7 @@ function AddonNS.ApplyBankFrameScale()
     if not BankFrame then
         return
     end
+    AddonNS.TaintLog("WRITE BankFrame:SetScale(GetScale()) @ FrameParameters.lua:208 (ApplyBankFrameScale)")
     BankFrame:SetScale(BankFrame:GetScale())
 end
 

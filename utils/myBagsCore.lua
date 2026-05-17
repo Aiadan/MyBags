@@ -31,9 +31,13 @@ local function hideBlizzardBank()
     -- which reads from BankPanel -- so even backpack clicks would break.
     -- BankPanel is left alone here and configured later via BANKFRAME_OPENED.
     if BankFrame then
+        AddonNS.TaintLog("WRITE BankFrame:SetParent(sneakyFrame) @ myBagsCore.lua:34")
         BankFrame:SetParent(sneakyFrame)
+        AddonNS.TaintLog("WRITE BankFrame:SetScript(OnShow, nil) @ myBagsCore.lua:35")
         BankFrame:SetScript("OnShow", nil)
+        AddonNS.TaintLog("WRITE BankFrame:SetScript(OnHide, nil) @ myBagsCore.lua:36")
         BankFrame:SetScript("OnHide", nil)
+        AddonNS.TaintLog("WRITE BankFrame:SetScript(OnEvent, nil) @ myBagsCore.lua:37")
         BankFrame:SetScript("OnEvent", nil)
     end
 end

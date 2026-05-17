@@ -989,6 +989,7 @@ local function buildScopeTabs(p)
         PanelTemplates_TabResize(btn, 0)
         btn:SetScript("OnClick", function()
             if BankPanel and BankPanel.SetBankType then
+                AddonNS.TaintLog("WRITE BankPanel:SetBankType(" .. tostring(def.bankType) .. ") @ bankPanel.lua:992 (tab click)")
                 BankPanel:SetBankType(def.bankType)
             end
         end)
@@ -1285,30 +1286,29 @@ local function tryInstallHooks()
         -- the chrome ever saw). Manually drive the un-gated public helpers
         -- so the chrome scope tracks our scope tabs.
         if BankPanel.SetItemDisplayEnabled then
+            AddonNS.TaintLog("WRITE BankPanel:SetItemDisplayEnabled(true) @ bankPanel.lua:1288 (SetBankType hook)")
             BankPanel:SetItemDisplayEnabled(true)
         end
         if BankPanel.SetMoneyFrameEnabled then
+            AddonNS.TaintLog("WRITE BankPanel:SetMoneyFrameEnabled(true) @ bankPanel.lua:1291 (SetBankType hook)")
             BankPanel:SetMoneyFrameEnabled(true)
         end
         scheduleRefresh()
     end)
-    -- Override BankFrame.GetActiveBankType to drop the IsShown gate. The
-    -- stock helper (BankFrame.lua:68-70) returns
-    --   self.BankPanel:IsShown() and self.BankPanel:GetActiveBankType() or nil
-    -- which evaluates to nil once BankFrame is reparented to SneakyFrame
-    -- below (BankPanel inherits invisibility -> IsShown false -> short-
-    -- circuits to nil). Blizzard's own callers include ContainerFrame.lua
-    -- :1442, the right-click-to-deposit path:
-    --   C_Container.UseContainerItem(bag, slot, nil, BankFrame:GetActiveBankType(), ...)
-    -- A nil bankType makes the C-side default to Character, so Warband-tab
-    -- right-click deposits silently land in the Character bank.
-    -- BankPanel.bankType is set unconditionally by every SetBankType call
-    -- regardless of visibility, so reading it directly gives the right
-    -- answer for every caller (Blizzard's deposit popups, the right-click
-    -- handler, our own getActiveBankType helper).
-    BankFrame.GetActiveBankType = function(self)
-        return self.BankPanel and self.BankPanel:GetActiveBankType() or nil
-    end
+    -- Two earlier approaches tainted UseContainerItem via different reads of
+    -- BankFrame:GetActiveBankType (ContainerFrame.lua:1442 right-click path):
+    --   1. Overriding BankFrame.GetActiveBankType itself -- addon function
+    --      assigned to a Blizzard method tainted every call into it.
+    --   2. Calling BankPanel:Show() so the stock helper's IsShown() gate
+    --      passed -- but then the helper proceeded into BankPanel:GetActiveBankType
+    --      which reads self.bankType, and that field is tainted because we
+    --      write to it via BankPanel:SetBankType from addon code.
+    -- The current approach: leave BankPanel:IsShown() false, so the stock
+    -- helper short-circuits and returns nil. Bag-item right-click-to-use
+    -- then runs with bankType = nil and behaves as a normal "use" -- the
+    -- correct behavior for that path. The lost feature is right-click-to-
+    -- deposit-from-bag-while-bank-open through Blizzard's ContainerFrame
+    -- OnClick; our own bank panel handles deposit via separate paths.
     -- Reparent BankFrame to SneakyFrame so the legacy bank window is hidden
     -- without firing BankFrameMixin:OnHide (which would call CloseBankFrame
     -- and sever the server-side session). Done here rather than at addon
@@ -1407,6 +1407,7 @@ function reparentMoneyFrame(activeBankType)
     -- (it gates Reset on IsShown internally). Our SetBankType hook re-enters
     -- refresh; the `refreshing` guard above catches the reentry.
     if BankPanel.SetBankType and not BankPanel:GetActiveBankType() then
+        AddonNS.TaintLog("WRITE BankPanel:SetBankType(init) @ bankPanel.lua:1407 (reparentMoneyFrame)")
         BankPanel:SetBankType(activeBankType or getActiveBankType())
     end
 
