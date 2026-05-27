@@ -11,7 +11,6 @@ local pickedItemCategory = nil;
 local pickedItemButton = nil;
 local pickedScope = "bag";
 local isCategoryDragActive = false;
-local container = AddonNS.container;
 
 local recentAt = 0
 local TTL = 0.10 -- 100 ms
@@ -66,6 +65,44 @@ local function normalizeCrossScopeItemDrag(targetScope)
     if pickedItemButton and not isSameScopeTransfer(targetScope) then
         pickedItemButton = nil
     end
+end
+
+-- Enumerate bag IDs that belong to the given scope. Mirrors the iteration in
+-- bagView's withdraw zone and bankPanel's deposit zone -- the cross-scope
+-- category-header drop path uses this to find a destination slot when the
+-- legacy ContainerFrameItemButton click mechanism is gone.
+local function bagIdsForScope(scope)
+    if scope == "bag" then
+        return { 0, 1, 2, 3, 4, Enum.BagIndex.ReagentBag }
+    end
+    if scope == "bank-character" then
+        return {
+            Enum.BagIndex.CharacterBankTab_1, Enum.BagIndex.CharacterBankTab_2,
+            Enum.BagIndex.CharacterBankTab_3, Enum.BagIndex.CharacterBankTab_4,
+            Enum.BagIndex.CharacterBankTab_5, Enum.BagIndex.CharacterBankTab_6,
+        }
+    end
+    if scope == "bank-account" then
+        return {
+            Enum.BagIndex.AccountBankTab_1, Enum.BagIndex.AccountBankTab_2,
+            Enum.BagIndex.AccountBankTab_3, Enum.BagIndex.AccountBankTab_4,
+            Enum.BagIndex.AccountBankTab_5,
+        }
+    end
+    return {}
+end
+
+local function depositCursorIntoFreeSlotForScope(targetScope)
+    for _, bagID in ipairs(bagIdsForScope(targetScope)) do
+        local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
+        for slotID = 1, numSlots do
+            if not C_Container.GetContainerItemInfo(bagID, slotID) then
+                C_Container.PickupContainerItem(bagID, slotID)
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local function queueRefreshForScope(scope)
@@ -315,9 +352,8 @@ function AddonNS.DragAndDrop.categoryOnMouseUp(self, button)
             toggleCollapsed(self.ItemCategory, getScopeFromButton(self));
         elseif button == "RightButton" then
             local category = self.ItemCategory
-            local categoryContainer = self.MyBagsContainerRef or container
             if category and category.OnRightClick then
-                refreshView = category:OnRightClick(categoryContainer)
+                refreshView = category:OnRightClick(self.MyBagsContainerRef)
             end
         end
 
@@ -342,10 +378,7 @@ function AddonNS.DragAndDrop.categoryOnReceiveDrag(self)
             AddonNS.DragAndDrop.cleanUp()
         end
         if not pickedItemButton then
-            local emptyItemButton = AddonNS.emptyItemButton
-            if emptyItemButton then
-                ContainerFrameItemButton_OnClick(emptyItemButton, "LeftButton")
-            end
+            depositCursorIntoFreeSlotForScope(targetScope)
         end
         triggerItemMoved(itemID, nil, pickedItemCategory, targetItemCategory, pickedItemButton, nil);
         ClearCursor();
@@ -417,10 +450,7 @@ function AddonNS.DragAndDrop.backgroundOnReceiveDrag(self, mouseButtonName)
                 AddonNS.DragAndDrop.cleanUp()
             end
             if not pickedItemButton then
-                local emptyItemButton = AddonNS.emptyItemButton
-                if emptyItemButton then
-                    ContainerFrameItemButton_OnClick(emptyItemButton, "LeftButton")
-                end
+                depositCursorIntoFreeSlotForScope(scope)
             end
             local targetCategory = AddonNS.Categories:GetLastCategoryInColumn(columnNo, scope);
             triggerItemMoved(itemID, nil, pickedItemCategory, targetCategory, pickedItemButton, nil);

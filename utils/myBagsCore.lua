@@ -14,6 +14,11 @@ local sneakyFrame = CreateFrame("Frame", "MyBagsSneakyFrame")
 sneakyFrame:Hide()
 AddonNS.SneakyFrame = sneakyFrame
 
+-- Shared sentinel used to mark "this column slot is a placeholder, not a real
+-- item" in category column assignments and sort-order comparisons. Identity is
+-- the only thing consumers compare against, so it stays an empty table.
+AddonNS.itemButtonPlaceholder = {}
+
 local function hideBlizzardBags()
     ContainerFrameCombinedBags:SetParent(sneakyFrame)
     for i = 1, 6 do

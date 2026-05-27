@@ -15,6 +15,13 @@ C_NewItems = {
   ClearAll = function() end,
 }
 
+Enum = Enum or { BagIndex = { ReagentBag = 5, Bank = -1, ReagentBank = -3 } }
+C_Container = C_Container or {
+  GetContainerNumSlots = function() return 0 end,
+  GetContainerItemID = function() return nil end,
+  GetContainerItemInfo = function() return nil end,
+}
+
 local registeredCategorizer = nil
 local addonEnv = {
   NewItemsSettings = {

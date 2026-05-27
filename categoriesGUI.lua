@@ -18,19 +18,15 @@ function AddonNS.CategoriesGUI:HideQueryHelpFrame()
 end
 
 function AddonNS.createGUI()
-    local container = AddonNS.container;
     local selectedCategoryId = nil
     local queryEditorFocused = false
     local BAG_SCOPE = "bag"
     local BANK_SCOPE = "bank-character"
     local WARBANK_SCOPE = "bank-account"
-    local COLOR_COG_NORMAL = { 0.78, 0.78, 0.78, 1 }
-    local COLOR_COG_EDIT = { 1, 0.85, 0.2, 1 }
     local QUERY_HELP_SIDE_LEFT = "left"
     local QUERY_HELP_SIDE_RIGHT = "right"
     local QUERY_HELP_OFFSET_X = 8
     local QUERY_HELP_TOOLTIP_TEXT = "Open query syntax and priority help"
-    local SCOPE_DISABLED_CHECKBOX_TOOLTIP_TEXT = "Show scope-disabled categories in edit mode"
 
     local isHelpPlateLoaded = C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("Blizzard_HelpPlate")
     if not isHelpPlateLoaded then
@@ -84,6 +80,11 @@ function AddonNS.createGUI()
         local frame = GS:CreateButtonFrame(addonName .. "_queryHelp", 520, 620, true)
         frame:SetPoint("TOPLEFT", containerFrame, "TOPRIGHT", 8, 0)
         frame:EnableMouse(true)
+        -- containerFrame sits at DIALOG strata; the bag/bank panels live in
+        -- MEDIUM/HIGH. Put the help window one strata above the editor so it
+        -- floats in front of both the editor and whatever bag panel is open.
+        frame:SetFrameStrata("FULLSCREEN_DIALOG")
+        frame:SetToplevel(true)
         frame:Hide()
 
         local title = frame:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
@@ -310,49 +311,11 @@ function AddonNS.createGUI()
         showQueryHelpFrame(anchorFrame, preferredSide)
     end
 
-    local settingsButton = CreateFrame("Button", nil, container, "UIPanelIconDropdownButtonTemplate")
-    settingsButton:SetSize(20, 20)
-    settingsButton:SetPoint("TOPRIGHT", container, "TOPRIGHT", -9, -34)
-    local bagSearchHelpButton = CreateFrame("Button", nil, container, "MainHelpPlateButton")
-    bagSearchHelpButton:SetSize(64, 64)
-    bagSearchHelpButton:SetScale(0.45)
-    bagSearchHelpButton.mainHelpPlateButtonTooltipText = QUERY_HELP_TOOLTIP_TEXT
-    bagSearchHelpButton:SetScript("OnClick", function()
-        toggleQueryHelpFrame(container, QUERY_HELP_SIDE_LEFT)
-    end)
-    bagSearchHelpButton:Hide()
-    local bagSearchScopeDisabledCheckbox = CreateFrame("CheckButton", nil, container, "ChatConfigCheckButtonTemplate")
-    bagSearchScopeDisabledCheckbox:SetSize(30, 30)
-    bagSearchScopeDisabledCheckbox:SetHitRectInsets(7, 7, 7, 7)
-    bagSearchScopeDisabledCheckbox.Text:SetText("")
-    bagSearchScopeDisabledCheckbox.Text:Hide()
-    bagSearchScopeDisabledCheckbox:SetScript("OnClick", function(self)
-        AddonNS.BagViewState:SetShowScopeDisabledInConfigMode(self:GetChecked() == true)
-        self:SetChecked(AddonNS.BagViewState:ShouldShowScopeDisabledInConfigMode())
-    end)
-    bagSearchScopeDisabledCheckbox:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(SCOPE_DISABLED_CHECKBOX_TOOLTIP_TEXT)
-        GameTooltip:Show()
-    end)
-    bagSearchScopeDisabledCheckbox:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-    bagSearchScopeDisabledCheckbox:Hide()
-
-    local function setCogColor(color)
-        settingsButton.Icon:SetVertexColor(color[1], color[2], color[3], color[4])
-    end
-
-    local function refreshEditModeVisuals()
-        if AddonNS.BagViewState:IsCategoriesConfigMode() then
-            setCogColor(COLOR_COG_EDIT)
-            return
-        end
-        setCogColor(COLOR_COG_NORMAL)
-    end
-
-    settingsButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    -- Legacy top-right chrome (settingsButton/bagSearchHelpButton/
+    -- bagSearchScopeDisabledCheckbox) used to live here parented to
+    -- AddonNS.container (= ContainerFrameCombinedBags). bagView.lua now owns
+    -- the addon-visible equivalents: editModeButton (gear), searchHelpButton,
+    -- and showHiddenCheckbox. bankPanel mirrors the checkbox + edit button.
 
     local settingsPopover = nil
 
@@ -471,66 +434,17 @@ function AddonNS.createGUI()
             return
         end
         settingsPopover:ClearAllPoints()
-        settingsPopover:SetPoint("TOPRIGHT", anchorButton or settingsButton, "BOTTOMRIGHT", 0, -4)
+        settingsPopover:SetPoint("TOPRIGHT", anchorButton, "BOTTOMRIGHT", 0, -4)
         settingsPopover:Show()
     end
 
-    settingsButton:SetScript("OnClick", function(self, button)
-        if button == "RightButton" then
-            toggleSettingsPopover()
-            return
-        end
-        if AddonNS.BagViewState:IsCategoriesConfigMode() then
-            requestCloseCategoryEditor(function()
-                AddonNS.BagViewState:SetMode("normal")
-            end)
-            return
-        end
-        AddonNS.BagViewState:SetMode("categories_config")
-    end)
-
-    settingsButton:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Left-click: Edit categories\nRight-click: Settings")
-        GameTooltip:Show()
-    end)
-    settingsButton:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    local function updateTopRightButtons()
-        if container:IsShown() and BagItemAutoSortButton:GetParent() == container then
-            BagItemAutoSortButton:Hide()
-            settingsButton:Show()
-            settingsButton:ClearAllPoints()
-            settingsButton:SetPoint("TOPRIGHT", container, "TOPRIGHT", -9, -38)
-        end
-        if container:IsShown() and BagItemSearchBox:IsShown() and BagItemSearchBox:GetParent() == container then
-            bagSearchHelpButton:ClearAllPoints()
-            bagSearchHelpButton:SetPoint("LEFT", BagItemSearchBox, "RIGHT", 4, 0)
-            bagSearchHelpButton:Show()
-            if AddonNS.BagViewState:IsCategoriesConfigMode() then
-                bagSearchScopeDisabledCheckbox:ClearAllPoints()
-                bagSearchScopeDisabledCheckbox:SetPoint("RIGHT", settingsButton, "LEFT", -2, 0)
-                bagSearchScopeDisabledCheckbox:SetChecked(AddonNS.BagViewState:ShouldShowScopeDisabledInConfigMode())
-                bagSearchScopeDisabledCheckbox:Show()
-            else
-                bagSearchScopeDisabledCheckbox:Hide()
-            end
-            return
-        end
-        bagSearchHelpButton:Hide()
-        bagSearchScopeDisabledCheckbox:Hide()
-    end
-
-    container:HookScript("OnShow", updateTopRightButtons)
-    hooksecurefunc(container, "UpdateSearchBox", updateTopRightButtons)
-    container:HookScript("OnHide", function()
+    -- Editor cleanup invoked when both bag and bank panels are hidden. bagView
+    -- and bankPanel hook their OnHide to call AddonNS.CategoriesGUI:OnBagsClosed
+    -- when the other panel is also hidden, mirroring ExitConfigModeIfOtherPanelHidden.
+    local function onBagsClosed()
         AddonNS.BagViewState:SetMode("normal")
         containerFrame:Hide()
         hideQueryHelpFrame()
-        bagSearchHelpButton:Hide()
-        bagSearchScopeDisabledCheckbox:Hide()
         if exportFrame then
             exportFrame:Hide()
         end
@@ -541,16 +455,15 @@ function AddonNS.createGUI()
         StaticPopup_Hide("DELETE_CATEGORY_CONFIRM")
         StaticPopup_Hide("IMPORT_CATEGORIES_CONFIRM")
         StaticPopup_Hide("CATEGORY_EDITOR_UNSAVED_CHANGES_CONFIRM")
-    end)
-    AddonNS.Events:RegisterCustomEvent(AddonNS.Const.Events.BAG_VIEW_MODE_CHANGED, function()
-        refreshEditModeVisuals()
-        updateTopRightButtons()
-    end)
+    end
+
     AddonNS.Events:RegisterCustomEvent(AddonNS.Const.Events.SCOPE_DISABLED_CONFIG_VISIBILITY_CHANGED, function()
-        updateTopRightButtons()
         AddonNS.BagView:Refresh()
     end)
-    refreshEditModeVisuals()
+
+    function AddonNS.CategoriesGUI:OnBagsClosed()
+        onBagsClosed()
+    end
 
     local function getSelectedCategory()
         if not selectedCategoryId then

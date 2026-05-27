@@ -11,6 +11,8 @@ local cursorY = 0
 local lastEvent = nil
 local clearCursorCalls = 0
 local pickupCalls = 0
+local lastPickupBag = nil
+local lastPickupSlot = nil
 local emptyButtonClickCalls = 0
 local lastEmptyButtonClicked = nil
 
@@ -29,6 +31,11 @@ _G.C_Container = {
     end,
     PickupContainerItem = function(bagID, slotID)
         pickupCalls = pickupCalls + 1
+        lastPickupBag = bagID
+        lastPickupSlot = slotID
+    end,
+    GetContainerNumSlots = function(bagID)
+        return 4
     end,
 }
 _G.hooksecurefunc = function() end
@@ -49,9 +56,17 @@ _G.ContainerFrameItemButton_OnClick = function(button, mouseButton)
 end
 _G.Enum = {
     BagIndex = {
+        ReagentBag = 5,
         CharacterBankTab_1 = 100,
+        CharacterBankTab_2 = 101,
+        CharacterBankTab_3 = 102,
+        CharacterBankTab_4 = 103,
+        CharacterBankTab_5 = 104,
         CharacterBankTab_6 = 105,
         AccountBankTab_1 = 106,
+        AccountBankTab_2 = 107,
+        AccountBankTab_3 = 108,
+        AccountBankTab_4 = 109,
         AccountBankTab_5 = 110,
     },
 }
@@ -168,6 +183,8 @@ local function resetDragTestState()
     lastEvent = nil
     clearCursorCalls = 0
     pickupCalls = 0
+    lastPickupBag = nil
+    lastPickupSlot = nil
     emptyButtonClickCalls = 0
     lastEmptyButtonClicked = nil
     addonEnv.emptyItemButton = nil
@@ -603,7 +620,7 @@ run("itemStopDrag uses parent scoped frame to detect cross-scope transfer", func
     assertEqual(clearCursorCalls, 0, "parent-scoped cross-scope hover should not clear cursor")
 end)
 
-run("categoryOnReceiveDrag places item into available empty slot for cross-scope transfer", function()
+run("categoryOnReceiveDrag deposits item into first free target-scope slot for cross-scope transfer", function()
     resetDragTestState()
     cursorInfoType = "item"
     cursorItemId = 1001
@@ -616,12 +633,13 @@ run("categoryOnReceiveDrag places item into available empty slot for cross-scope
             return 1
         end,
     }
-    local targetEmptyButton = { id = "bank-empty" }
-    addonEnv.emptyItemButton = targetEmptyButton
 
     _G.C_Container.GetContainerItemInfo = function(bagID, slotID)
         if bagID == 0 and slotID == 1 then
             return { itemID = 1001 }
+        end
+        if bagID == Enum.BagIndex.CharacterBankTab_1 and slotID == 1 then
+            return { itemID = 2002 }
         end
         return nil
     end
@@ -632,11 +650,12 @@ run("categoryOnReceiveDrag places item into available empty slot for cross-scope
         MyBagsScope = "bank-character",
     })
 
-    assertEqual(emptyButtonClickCalls, 1, "cross-scope category drop should use available empty slot")
-    assertTrue(lastEmptyButtonClicked == targetEmptyButton, "should click available empty button")
+    assertEqual(pickupCalls, 1, "cross-scope category drop should pick up into target scope")
+    assertEqual(lastPickupBag, Enum.BagIndex.CharacterBankTab_1, "deposit should target bank-character first tab")
+    assertEqual(lastPickupSlot, 2, "deposit should land in first empty slot (slot 1 occupied in mock)")
 end)
 
-run("backgroundOnReceiveDrag places item into available empty slot for cross-scope transfer", function()
+run("backgroundOnReceiveDrag deposits item into first free target-scope slot for cross-scope transfer", function()
     resetDragTestState()
     cursorInfoType = "item"
     cursorItemId = 1001
@@ -651,8 +670,6 @@ run("backgroundOnReceiveDrag places item into available empty slot for cross-sco
             return 1
         end,
     }
-    local targetEmptyButton = { id = "bank-empty-2" }
-    addonEnv.emptyItemButton = targetEmptyButton
 
     _G.C_Container.GetContainerItemInfo = function(bagID, slotID)
         if bagID == 0 and slotID == 1 then
@@ -681,8 +698,9 @@ run("backgroundOnReceiveDrag places item into available empty slot for cross-sco
         end,
     }, "LeftButton")
 
-    assertEqual(emptyButtonClickCalls, 1, "cross-scope background drop should use available empty slot")
-    assertTrue(lastEmptyButtonClicked == targetEmptyButton, "should click available empty button")
+    assertEqual(pickupCalls, 1, "cross-scope background drop should pick up into target scope")
+    assertEqual(lastPickupBag, Enum.BagIndex.CharacterBankTab_1, "deposit should target bank-character first tab")
+    assertEqual(lastPickupSlot, 1, "deposit should land in first empty slot")
 end)
 
 run("categoryOnReceiveDrag emits non-item-target move anchor", function()

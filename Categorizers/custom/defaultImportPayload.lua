@@ -9,7 +9,7 @@ AddonNS.CustomDefaultImportPayload = {
     version = 1,
     categories = {
         -- quality = 0 means Poor quality items.
-        { name = "Junk", query = "quality = 0", priority = 900, alwaysVisible = true, items = {} },
+        { name = "Junk", query = "quality = 0", priority = 900, items = {} },
         -- isQuestItem marks quest-linked items; itemType = 12 is Questitem class.
         { name = "Quest", query = "isQuestItem = true OR itemType = 12", priority = 850, items = {} },
         -- isWarbound marks account-bound-until-equipped items, limited to not yet bound.

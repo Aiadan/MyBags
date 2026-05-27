@@ -36,15 +36,11 @@ newItemsSettings.lua
 addonSettings.lua
 bagViewState.lua
 collapsed.lua
-main.lua
 taintUtils.lua
-ContainerFrameMyBagsMixin.lua
-FrameParameters.lua
 categoryDragVisuals.lua
 dragndrop.lua
 columnResize.lua
 resizeHandle.lua
-gui.lua
 generated/queryHelpDocs.lua
 categoriesGUI.lua
 itemsOrder.lua

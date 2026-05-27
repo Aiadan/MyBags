@@ -743,11 +743,28 @@ local function refresh()
     end
 
     if panel.scopeTabs then
+        -- Hide tabs whose bank type the current banker doesn't grant access
+        -- to. C_Bank.CanUseBank reflects per-interaction permission: warband-
+        -- only bankers return false for Character, character-only bankers
+        -- (theoretically) return false for Account. Re-anchor visible tabs
+        -- flush so a hidden first tab doesn't leave a gap.
+        local prevVisible
         for _, t in ipairs(panel.scopeTabs) do
-            if t.bankType == activeBankType then
-                PanelTemplates_SelectTab(t)
-            else
-                PanelTemplates_DeselectTab(t)
+            local usable = (not C_Bank.CanUseBank) or C_Bank.CanUseBank(t.bankType)
+            t:SetShown(usable)
+            if usable then
+                t:ClearAllPoints()
+                if not prevVisible then
+                    t:SetPoint("TOPLEFT", panel, "BOTTOMLEFT", 11, 2)
+                else
+                    t:SetPoint("TOPLEFT", prevVisible, "TOPRIGHT", 1, 0)
+                end
+                if t.bankType == activeBankType then
+                    PanelTemplates_SelectTab(t)
+                else
+                    PanelTemplates_DeselectTab(t)
+                end
+                prevVisible = t
             end
         end
     end
@@ -1248,6 +1265,9 @@ panel:HookScript("OnHide", function()
     end
     local bagShown = AddonNS.BagPanel and AddonNS.BagPanel:IsShown()
     AddonNS.BagViewState:ExitConfigModeIfOtherPanelHidden(bagShown)
+    if not bagShown and AddonNS.CategoriesGUI.OnBagsClosed then
+        AddonNS.CategoriesGUI:OnBagsClosed()
+    end
 end)
 
 -- Reparent BankItemSearchBox onto our panel. Unlike BagItemSearchBox (which

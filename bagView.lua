@@ -333,7 +333,10 @@ end
 -- ContinueOnItemLoad callbacks fire it per-item during deposit/withdraw
 -- bursts, and treating each as an invalidation creates a storm. The
 -- "skip caching when C_Item.GetItemInfo is nil" guard handles
--- still-loading items correctly without a version bump.
+-- still-loading items correctly without a version bump. IsNewItem is
+-- folded into the cache key (not a version bump) because it changes
+-- per-slot on loot and mouseover, and a version bump would flush the
+-- whole bag cache on every new-item transition.
 local bagCategorizationVersion = 0
 local bagCategoryCache = {}
 local function invalidateBagCategorizationVersion()
@@ -341,6 +344,13 @@ local function invalidateBagCategorizationVersion()
     bagCategoryCache = {}
 end
 local function categorizeCached(bagID, slotID, info, btn)
+    -- isNew is part of the key so a slot that flips new/not-new (loot,
+    -- container-open, mail-take, or right-click-clear of the New category)
+    -- re-categorizes instead of returning a stale pre-flip category. Query
+    -- the categorizer's combined view (its own transition tracker +
+    -- C_NewItems.IsNewItem) so we cover acquisition paths Blizzard's flag
+    -- skips.
+    local isNew = AddonNS.NewItemCategorizer:IsConsideredNew(bagID, slotID, info.itemID) and 1 or 0
     local key = table.concat({
         tostring(bagID),
         tostring(slotID),
@@ -348,6 +358,7 @@ local function categorizeCached(bagID, slotID, info, btn)
         tostring(info.stackCount),
         tostring(info.quality),
         tostring(info.hyperlink),
+        tostring(isNew),
         "bag",
         tostring(bagCategorizationVersion),
     }, ":")
@@ -559,6 +570,16 @@ local function refresh()
             panel.editModeButton.Icon:SetVertexColor(1, 0.82, 0, 1)
         else
             panel.editModeButton.Icon:SetVertexColor(1, 1, 1, 1)
+        end
+    end
+
+    -- Show-hidden checkbox: edit-mode-only. Mirrors bankPanel.lua's block.
+    if panel.showHiddenCheckbox then
+        if AddonNS.BagViewState:IsCategoriesConfigMode() then
+            panel.showHiddenCheckbox:SetChecked(AddonNS.BagViewState:ShouldShowScopeDisabledInConfigMode())
+            panel.showHiddenCheckbox:Show()
+        else
+            panel.showHiddenCheckbox:Hide()
         end
     end
 
@@ -832,6 +853,36 @@ local function buildEditModeButton(p)
     return btn
 end
 
+-- Show-hidden checkbox: bag-side mirror of bankPanel.lua's buildShowHiddenCheckbox.
+-- Visible only in edit mode; checked state mirrors BagViewState so a toggle from
+-- one panel reflects in the other.
+local function buildShowHiddenCheckbox(p)
+    local cb = CreateFrame("CheckButton", nil, p, "ChatConfigCheckButtonTemplate")
+    cb:SetSize(30, 30)
+    cb:SetHitRectInsets(7, 7, 7, 7)
+    -- Mirrors bankPanel's offset: search box anchors at -36 with width 150
+    -- (right edge -36, left edge -186); -196 sits ~10px left of the search-
+    -- box left edge, giving the same visual gap as bank-side.
+    cb:SetPoint("TOPRIGHT", p, "TOPRIGHT", -196, -24)
+    if cb.Text then cb.Text:SetText(""); cb.Text:Hide() end
+    cb:SetScript("OnClick", function(self)
+        AddonNS.BagViewState:SetShowScopeDisabledInConfigMode(self:GetChecked() == true)
+    end)
+    cb:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Show hidden categories")
+        GameTooltip:AddLine(
+            "Display categories hidden in this scope so you can un-hide them.",
+            1, 1, 1, true
+        )
+        GameTooltip:Show()
+    end)
+    cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    cb:Hide()
+    p.showHiddenCheckbox = cb
+    return cb
+end
+
 local function buildBagPanel()
     local p = AddonNS.CreatePanel("MyBagsBagPanel")
     if p.TitleContainer and p.TitleContainer.TitleText then
@@ -878,6 +929,7 @@ panel = buildBagPanel()
 pool = AddonNS.CreateItemButtonPool(panel, "MyBagsBagItem", ITEM_SIZE)
 withdrawZone = buildWithdrawZone(panel)
 buildEditModeButton(panel)
+buildShowHiddenCheckbox(panel)
 configControls = buildConfigControls(panel)
 
 -- Background drop target. backgroundOnReceiveDrag dispatches based on
@@ -1041,6 +1093,9 @@ panel:HookScript("OnHide", function()
     setBagBarExpanded(false)
     local bankShown = AddonNS.NewBankPanel and AddonNS.NewBankPanel:IsShown()
     AddonNS.BagViewState:ExitConfigModeIfOtherPanelHidden(bankShown)
+    if not bankShown and AddonNS.CategoriesGUI.OnBagsClosed then
+        AddonNS.CategoriesGUI:OnBagsClosed()
+    end
 end)
 
 AddonNS.HideBlizzardBags()
