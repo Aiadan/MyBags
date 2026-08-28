@@ -53,3 +53,4 @@ Categorizers/custom.lua
 Categorizers/custom/query.lua
 Categorizers/custom/sortOrder.lua
 Categorizers/unassigned.lua
+bagSwap.lua
