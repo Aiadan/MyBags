@@ -1578,7 +1578,20 @@ AddonNS.Events:RegisterCustomEvent(Events.SCOPE_DISABLED_CONFIG_VISIBILITY_CHANG
 -- dispatch a refresh after a column-count change without knowing whether
 -- the active scope is bag, character bank, or warband bank. scheduleRefresh
 -- already gates on panel:IsShown() inside its RunNextFrame closure.
-AddonNS.BankPanel = { Refresh = scheduleRefresh }
+-- GetOpenBankType tells the bag panel which bank scope a right-clicked bag
+-- item should deposit into, or nil when no bank is open. Blizzard's
+-- ContainerFrameItemButton_OnClick reads BankFrame:GetActiveBankType() for
+-- the same purpose, but that helper gates on BankPanel:IsShown() -- always
+-- false here (see the comment in tryInstallHooks) -- so it returns nil and
+-- the right-click degrades into a plain "use", which equips gear instead of
+-- depositing it. Our panel's own visibility is the correct gate.
+AddonNS.BankPanel = {
+    Refresh = scheduleRefresh,
+    GetOpenBankType = function()
+        if not panel:IsShown() then return nil end
+        return getActiveBankType()
+    end,
+}
 
 -- Column-resize handle. Same BOTTOMRIGHT-anchored layout as the bag panel.
 -- The active scope (character vs warband) is read at apply time so the

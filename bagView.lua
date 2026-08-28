@@ -373,6 +373,51 @@ local function categorizeCached(bagID, slotID, info, btn)
     return category
 end
 
+-- Plain right-click on a bag item while a bank is open must DEPOSIT, not use
+-- the item. Blizzard drives that distinction through the bankType argument of
+-- C_Container.UseContainerItem (ContainerFrame.lua:1442): nil = use/equip, a
+-- BankType = deposit. Stock code sources it from BankFrame:GetActiveBankType(),
+-- which gates on BankPanel:IsShown() and therefore always returns nil for us
+-- (see bankPanel.lua tryInstallHooks) -- so equippable gear was being equipped.
+--
+-- This runs as a PreClick HOOK, never as a replacement OnClick script.
+-- ContainerFrameItemButtonTemplate installs its OnClick from Blizzard XML
+-- (ContainerFrame.xml:150, <OnClick method="OnClick"/>). A script installed
+-- from XML by Blizzard executes secure; SetScript called from addon code
+-- replaces it with an addon closure, and the stock use/equip path then hits
+-- ADDON_ACTION_FORBIDDEN on the protected C_Container.UseContainerItem at
+-- ContainerFrame.lua:1442. HookScript appends instead of replacing, so
+-- Blizzard's handler still runs and still runs secure. Same shape
+-- EnhanceQoLBags uses for this feature (BagsCore.lua:288 ->
+-- WarbandBank.lua:4433).
+--
+-- A PreClick hook cannot cancel the OnClick that follows it. After we deposit,
+-- Blizzard's OnClick still fires on the same slot -- expected to be a no-op
+-- because the slot is empty by then. UNVERIFIED: that depends on the client
+-- predicting the move immediately, which is the thing to watch for in game.
+-- EnhanceQoLBags ships the same pattern with no suppression of its own.
+--
+-- The refund popup mirrors ContainerFrame.lua:1437-1439 so depositing a
+-- still-refundable item into the warband bank keeps its warning.
+local function itemButtonPreClick(self, button)
+    if button ~= "RightButton" or IsModifiedClick() then
+        return
+    end
+    local bankType = AddonNS.BankPanel.GetOpenBankType()
+    if not bankType then
+        return
+    end
+    local itemLocation = ItemLocation:CreateFromBagAndSlot(self:GetBagID(), self:GetID())
+    if BankUtil_IsAccountBankDepositRefundable(itemLocation) then
+        StaticPopup_Show("ACCOUNT_BANK_DEPOSIT_NO_REFUND_CONFIRM", nil, nil, {
+            itemToDeposit = Item:CreateFromItemGUID(C_Item.GetItemGUID(itemLocation)),
+            targetItemLocation = nil,
+        })
+    else
+        C_Container.UseContainerItem(self:GetBagID(), self:GetID(), nil, bankType, false)
+    end
+end
+
 -- Step 1: acquire a wrapper per bag slot, paint its button, categorize.
 -- Wrappers default hidden; the layout step shows the ones it places.
 local function acquireAndCategorize()
@@ -404,6 +449,7 @@ local function acquireAndCategorize()
                     btn:HookScript("OnDragStart", AddonNS.DragAndDrop.itemStartDrag)
                     btn:HookScript("OnDragStop", AddonNS.DragAndDrop.itemStopDrag)
                     btn:HookScript("PreClick", AddonNS.DragAndDrop.itemOnClick)
+                    btn:HookScript("PreClick", itemButtonPreClick)
                     btn:HookScript("OnReceiveDrag", AddonNS.DragAndDrop.itemOnReceiveDrag)
                     btn.dragHooked = true
                 end
