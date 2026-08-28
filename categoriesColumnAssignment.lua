@@ -11,6 +11,9 @@ local addonName, AddonNS = ...
 AddonNS.Categories = AddonNS.Categories or {}
 
 local isCollapsed = AddonNS.Collapsed.isCollapsed
+-- Wrapper id of the protected "New" category: categorizer id "new" plus the
+-- singleton suffix CategoryStore gives a category with an empty raw id.
+local NEW_CATEGORY_ID = "new-singleton"
 local runtimeColumnsByScope = {}
 local runtimeColumnsLoadedByScope = {}
 local categoryAssignmentsByScope = {}
@@ -100,7 +103,11 @@ local function addCategoryToColumn(categoryAssignmentsForColumn, category, items
     if not sortComparator then
         sortComparator = AddonNS.SortOrder:GetDefaultCompiledSortComparator()
     end
-    if sortComparator then
+    if catId == NEW_CATEGORY_ID then
+        -- "New" always lists items in the order they became new, so neither a
+        -- default sort expression nor the manual item order applies here.
+        AddonNS.NewItemCategorizer:SortItemButtonsByArrival(displayItems)
+    elseif sortComparator then
         AddonNS.SortOrder:SortItemButtons(displayItems, sortComparator)
     else
         AddonNS.ItemsOrder:Sort(displayItems)

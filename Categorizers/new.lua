@@ -4,6 +4,35 @@ local NewItemCategorizer = {}
 local CATEGORIZER_ID = "new"
 
 local newItems = {}
+-- Arrival sequence per marked slot: newOrder[bagID][slotIndex] holds the
+-- counter value assigned when that slot entered the "New" category. The
+-- category is laid out in ascending counter order, so items are listed in
+-- the order they became new. Always written and cleared together with the
+-- matching newItems entry.
+local newOrder = {}
+local newSequence = 0
+
+local function markNew(bagID, slotIndex, itemID)
+    newItems[bagID] = newItems[bagID] or {}
+    newOrder[bagID] = newOrder[bagID] or {}
+    -- Keep the original sequence while the same item stays in the slot, so a
+    -- stack growing or a re-flag doesn't move the item to the end of the list.
+    if newItems[bagID][slotIndex] ~= itemID or not newOrder[bagID][slotIndex] then
+        newSequence = newSequence + 1
+        newOrder[bagID][slotIndex] = newSequence
+    end
+    newItems[bagID][slotIndex] = itemID
+end
+
+local function unmarkNew(bagID, slotIndex)
+    if newItems[bagID] then
+        newItems[bagID][slotIndex] = nil
+    end
+    if newOrder[bagID] then
+        newOrder[bagID][slotIndex] = nil
+    end
+end
+
 -- Per-slot snapshot of {itemID, stackCount}. Used to detect slot transitions
 -- (empty->filled, itemID change, stackCount increase) that Blizzard's
 -- C_NewItems.IsNewItem misses -- e.g. gear materialized from opening an
@@ -24,6 +53,20 @@ local lastEquipped = {}
 -- CheckNewItems call so stale entries can't suppress unrelated future
 -- transitions.
 local recentlyDisappeared = {}
+
+-- Nothing that is already in the bags at login may show up under "New".
+-- The login bag-data burst arrives asynchronously over several BAG_UPDATE
+-- batches, and C_NewItems can report slots as new in a fresh session, so
+-- both our slot diff and Blizzard's flag would fill the category with the
+-- whole inventory. Until this deadline passes, CheckNewItems only
+-- baselines: it snapshots every slot and drops both mark sources.
+local LOGIN_SETTLE_SECONDS = 5
+local loginSettleUntil = nil
+
+local function isLoginBaselining()
+    return not lastSeenInitialized
+        or (loginSettleUntil ~= nil and GetTime() < loginSettleUntil)
+end
 
 local function consumeMatch(itemID)
     local count = recentlyDisappeared[itemID]
@@ -85,8 +128,7 @@ local rawNew = {
         local bagID = sourceButton:GetBagID()
         local slotIndex = sourceButton:GetID()
         C_NewItems.RemoveNewItem(bagID, slotIndex)
-        newItems[bagID] = newItems[bagID] or {}
-        newItems[bagID][slotIndex] = nil
+        unmarkNew(bagID, slotIndex)
     end,
 }
 
@@ -106,12 +148,16 @@ function NewItemCategorizer:Categorize(itemID, itemButton)
     if not AddonNS.NewItemsSettings:IsEnabled() then
         return nil
     end
+    if isLoginBaselining() then
+        -- A bag view drawn during the login burst must not re-seed newItems
+        -- from a flag the baseline is about to clear.
+        return nil
+    end
     local containerIndex = itemButton:GetBagID()
     local slotIndex = itemButton:GetID()
     local isNew = C_NewItems.IsNewItem(containerIndex, slotIndex)
     if isNew then
-        newItems[containerIndex] = newItems[containerIndex] or {}
-        newItems[containerIndex][slotIndex] = itemID
+        markNew(containerIndex, slotIndex, itemID)
     end
     if newItems[containerIndex] and newItems[containerIndex][slotIndex] == itemID then
         return category()
@@ -122,6 +168,7 @@ end
 function NewItemCategorizer:OnRightClick()
     C_NewItems.ClearAll()
     newItems = {}
+    newOrder = {}
     -- CATEGORY_RULES_CHANGED before CATEGORIZER_CATEGORIES_UPDATED so the
     -- per-panel Categorize cache version bumps before the deferred refresh
     -- consults it; otherwise the refresh hits the stale cache and items
@@ -162,10 +209,9 @@ local function scanBag(bagID, markTransitionsAsNew)
                     -- Clear Blizzard's flag too so Categorize doesn't re-seed
                     -- the slot via the C_NewItems.IsNewItem path.
                     C_NewItems.RemoveNewItem(bagID, slotIndex)
-                    if newItems[bagID] then newItems[bagID][slotIndex] = nil end
+                    unmarkNew(bagID, slotIndex)
                 else
-                    newItems[bagID] = newItems[bagID] or {}
-                    newItems[bagID][slotIndex] = currentID
+                    markNew(bagID, slotIndex, currentID)
                 end
             end
         end
@@ -182,8 +228,31 @@ local function isRegularBag(bagID)
     return bagID and bagID >= 0 and bagID <= Enum.BagIndex.ReagentBag
 end
 
+-- Drops every "new" mark for one bag: ours, and Blizzard's through the same
+-- API its ContainerFrame uses in UpdateNewItemList.
+local function clearNewMarks(bagID)
+    local numSlots = C_Container.GetContainerNumSlots(bagID) or 0
+    for slotIndex = 1, numSlots do
+        C_NewItems.RemoveNewItem(bagID, slotIndex)
+    end
+    newItems[bagID] = nil
+    newOrder[bagID] = nil
+end
+
 function NewItemCategorizer:CheckNewItems(bagID)
     if not bagID then
+        return
+    end
+    if isLoginBaselining() then
+        -- Login burst: record the slot state, but mark nothing. Clearing
+        -- Blizzard's flag too keeps Categorize and IsConsideredNew, which
+        -- read C_NewItems directly, in step with this baseline.
+        scanBag(bagID, false)
+        if isRegularBag(bagID) then
+            clearNewMarks(bagID)
+        end
+        scanEquipmentChanges()
+        recentlyDisappeared = {}
         return
     end
     newItems[bagID] = newItems[bagID] or {}
@@ -191,7 +260,7 @@ function NewItemCategorizer:CheckNewItems(bagID)
     for slotIndex, expectedItemID in pairs(newItems[bagID]) do
         local itemLocation = ItemLocation:CreateFromBagAndSlot(bagID, slotIndex)
         if (not itemLocation:IsValid() or expectedItemID ~= C_Item.GetItemID(itemLocation)) then
-            newItems[bagID][slotIndex] = nil
+            unmarkNew(bagID, slotIndex)
         end
     end
     if not AddonNS.NewItemsSettings:IsEnabled() then
@@ -231,9 +300,9 @@ function NewItemCategorizer:CheckNewItems(bagID)
                 if itemID then
                     if consumeMatch(itemID) then
                         C_NewItems.RemoveNewItem(bagID, slotIndex)
-                        newItems[bagID][slotIndex] = nil
+                        unmarkNew(bagID, slotIndex)
                     else
-                        newItems[bagID][slotIndex] = itemID
+                        markNew(bagID, slotIndex, itemID)
                     end
                 end
             end
@@ -252,10 +321,44 @@ function NewItemCategorizer:IsConsideredNew(bagID, slotID, itemID)
     if not AddonNS.NewItemsSettings:IsEnabled() then
         return false
     end
+    if isLoginBaselining() then
+        return false
+    end
     if newItems[bagID] and newItems[bagID][slotID] == itemID then
         return true
     end
     return C_NewItems.IsNewItem(bagID, slotID) == true
+end
+
+-- Order the item buttons of the "New" category by the moment each slot
+-- became new: oldest arrival first. Slots without a recorded sequence (only
+-- Blizzard's flag saw them) go last, ordered by item id for stability.
+function NewItemCategorizer:SortItemButtonsByArrival(itemButtonsList)
+    if not itemButtonsList or #itemButtonsList <= 1 then
+        return
+    end
+    if itemButtonsList[1] == AddonNS.itemButtonPlaceholder then
+        return
+    end
+    local orderByButton = {}
+    for _, itemButton in ipairs(itemButtonsList) do
+        local bagOrder = newOrder[itemButton:GetBagID()]
+        orderByButton[itemButton] = bagOrder and bagOrder[itemButton:GetID()]
+    end
+    table.sort(itemButtonsList, function(buttonA, buttonB)
+        local orderA = orderByButton[buttonA]
+        local orderB = orderByButton[buttonB]
+        if orderA and orderB then
+            return orderA < orderB
+        end
+        if orderA then
+            return true
+        end
+        if orderB then
+            return false
+        end
+        return (buttonA._myBagsItemId or 0) < (buttonB._myBagsItemId or 0)
+    end)
 end
 
 AddonNS.NewItemCategorizer = NewItemCategorizer
@@ -272,6 +375,7 @@ AddonNS.Events:RegisterEvent("BAG_UPDATE", NewItemCategorizer.CheckNewItems)
 AddonNS.Events:RegisterEvent("PLAYER_LOGIN", function()
     for bagID = 0, Enum.BagIndex.ReagentBag do
         scanBag(bagID, false)
+        clearNewMarks(bagID)
     end
     -- Skip bank tabs here: bank is closed at login, and BANKFRAME_OPENED
     -- below handles the first-time seed when the user actually visits a
@@ -280,6 +384,10 @@ AddonNS.Events:RegisterEvent("PLAYER_LOGIN", function()
     -- regardless of the bank UI state.
     scanEquipmentChanges()
     recentlyDisappeared = {}
+    -- PLAYER_LOGIN is not the end of the bag-data burst: later BAG_UPDATE
+    -- batches still arrive. Keep baselining until the burst settles, so a
+    -- late batch cannot present the existing inventory as new arrivals.
+    loginSettleUntil = GetTime() + LOGIN_SETTLE_SECONDS
     lastSeenInitialized = true
 end)
 

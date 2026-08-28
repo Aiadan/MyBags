@@ -61,6 +61,17 @@ function addonEnv.SortOrder:SortItemButtons(list, _comparator)
     end
 end
 
+local newArrivalState = { sortCalls = 0 }
+addonEnv.NewItemCategorizer = {}
+function addonEnv.NewItemCategorizer:SortItemButtonsByArrival(list)
+    newArrivalState.sortCalls = newArrivalState.sortCalls + 1
+    -- Reverse in place so callers can observe that this path executed.
+    local n = #list
+    for i = 1, math.floor(n / 2) do
+        list[i], list[n - i + 1] = list[n - i + 1], list[i]
+    end
+end
+
 local itemsOrderState = { sortCalls = 0 }
 addonEnv.ItemsOrder = {}
 function addonEnv.ItemsOrder:Sort(_list)
@@ -89,6 +100,7 @@ local function resetForCase()
     sortOrderState.defaultComparator = nil
     sortOrderState.sortItemButtonsCalls = 0
     itemsOrderState.sortCalls = 0
+    newArrivalState.sortCalls = 0
 end
 
 local function freshButtons()
@@ -144,6 +156,29 @@ do
         "no comparator: ItemsOrder.Sort must run exactly once")
     assert(stored[1] == original[1] and stored[2] == original[2] and stored[3] == original[3],
         "no comparator: ItemsOrder.Sort no-op stub must leave the original order intact")
+end
+
+-- Case 4: the protected "New" category always sorts by arrival order, even
+-- when a default sort expression is configured.
+do
+    resetForCase()
+    local newCategory = makeCategory("new-singleton")
+    addonEnv.CategoryStore:SetLayoutColumns({ { "new-singleton" }, {}, {} }, "bag")
+    addonEnv.Categories:ReloadRuntimeColumnsFromStore("bag")
+    sortOrderState.defaultComparator = function(a, b) return a.id < b.id end
+    local items = freshButtons()
+    local original = { items[1], items[2], items[3] }
+    local arranged = { [newCategory] = items }
+    local assignments = addonEnv.Categories:ArrangeCategoriesIntoColumns(arranged, "bag")
+    local stored = assignments[1][1].items
+    assert(newArrivalState.sortCalls == 1,
+        "new category: SortItemButtonsByArrival should be invoked exactly once")
+    assert(sortOrderState.sortItemButtonsCalls == 0,
+        "new category: the default comparator must not reorder arrival order")
+    assert(itemsOrderState.sortCalls == 0,
+        "new category: manual item order must not apply")
+    assert(stored[1] == original[3] and stored[3] == original[1],
+        "new category: items must reflect the arrival-sort path's reversal")
 end
 
 print("columns_sort_dispatch_test: ok")
